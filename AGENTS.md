@@ -150,10 +150,14 @@ Live tests (forge only; credentials are read in-process, never on argv):
 Exit 0 means the live file ran and passed; 3 means everything skipped, which is not a pass.
 `BACKREST_LIVE_ENV_FILE` points it at a different env file.
 
-**Deploy installs from the lock** (`UV_PROJECT_ENVIRONMENT=.venv uv sync --frozen --extra dev`),
-never `pip install -e .`: pip keeps whatever dependency versions the venv already has, so the
-CI lock audit would describe a set that is not running (audit p2 F-01). PM2 restarts are
-sysadmin's; see README "Deployment (PM2)".
+**Deploy builds a release from the lock.** PM2 runs `/opt/venvs/backrest-mcp/current`, and on
+forge `forge-deploy backrest-mcp` builds `releases/<commit>` from that commit's `uv.lock` (`uv sync
+--frozen --no-dev --no-editable`) and moves `current`. Reinstalling the checkout `.venv` does not
+change what runs. That `.venv` is the development and live-conformance environment, and it too is
+built from the lock (`UV_PROJECT_ENVIRONMENT=.venv uv sync --frozen --extra dev`), never `pip
+install -e .`: pip keeps whatever dependency versions the venv already has, so the CI lock audit
+would describe a set that is not running (audit p2 F-01). PM2 restarts are sysadmin's; see README
+"Deployment (PM2)" and "Release layout".
 
 ## Git workflow
 

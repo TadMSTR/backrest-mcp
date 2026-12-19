@@ -199,10 +199,17 @@ An `ecosystem.config.js` is included for PM2-managed deployment. It reads creden
 `~/.secrets/forge.env` itself when PM2 loads it (PM2 6.x has no `--env-file` flag), so none
 are stored in the config file:
 
+Start it from a clean environment. PM2 copies the calling shell's environment into the
+process and `pm2 save` writes it to the dump, so a start from an interactive or agent shell
+hands the server every variable that shell exported:
+
 ```bash
 cd /path/to/backrest-mcp
-pm2 start ecosystem.config.js
+env -i HOME="$HOME" USER="$USER" PATH="$(dirname "$(command -v pm2)"):/usr/local/bin:/usr/bin:/bin" \
+  pm2 start ecosystem.config.js --only backrest-mcp
 ```
+
+On a host that uses the release layout (below), build the release before the first start.
 
 **Install and update from the lock**, so what runs is the dependency set CI audits.
 `pip install -e .` leaves already-installed dependencies where they are, however old. For a
