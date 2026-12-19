@@ -12,11 +12,15 @@
 // at load time (same pattern as githost-mcp/ecosystem.config.js) — PM2 6.x has
 // no `--env-file` flag on `pm2 start`, so that has to happen here rather than
 // on the CLI. Providing BACKREST_MCP_AUTH_TOKEN (bearer) and
-// BACKREST_USERNAME/PASSWORD there is sufficient; just run:
-//   pm2 start ecosystem.config.js
-// Sysadmin owns the deploy: confirm the port against host-forge/services.md and
-// cut the scoped-mcp manifests to `type:http` (url http://127.0.0.1:8626/mcp).
-// For the previous stdio launch, set BACKREST_MCP_TRANSPORT=stdio (or unset it).
+// BACKREST_USERNAME/PASSWORD there is sufficient.
+//
+// On forge the process runs the release forge-deploy builds, not this checkout:
+// /opt/venvs/backrest-mcp/current -> releases/<sha> (deploy-standard-2026-11 p6b).
+// `forge-deploy backrest-mcp` builds a release and moves `current`; a `pm2 restart`
+// then picks it up. A change to THIS file needs a recreate (`pm2 delete` + start),
+// which forge does with scripts/pm2-recreate.sh from the merged commit's copy of
+// this file, in a clean environment. The checkout's .venv is the dev environment.
+// For a stdio launch, set BACKREST_MCP_TRANSPORT=stdio (or unset it).
 "use strict";
 
 const fs = require("fs");
@@ -63,9 +67,9 @@ for (const key of ["BACKREST_MCP_AUTH_TOKEN", "BACKREST_USERNAME", "BACKREST_PAS
 module.exports = {
   apps: [{
     name: "backrest-mcp",
-    script: ".venv/bin/python3",
+    script: "/opt/venvs/backrest-mcp/current/bin/python3",
     args: ["-m", "backrest_mcp.server"],
-    cwd: "/home/ted/repos/personal/backrest-mcp",
+    cwd: "/opt/venvs/backrest-mcp",
     interpreter: "none",
     autorestart: true,
     watch: false,

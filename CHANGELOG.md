@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **The PM2 app runs from a release venv outside the checkout.** `ecosystem.config.js` now runs
+  `/opt/venvs/backrest-mcp/current/bin/backrest-mcp`, where `current` points at
+  `releases/<commit>`, a venv built from that commit's `uv.lock`. The checkout's `.venv` is for
+  development only. The README and AGENTS.md describe the release layout and a clean-environment
+  `pm2 start`.
+
 ## [0.5.1] — 2026-11-15
 
 ### Security
