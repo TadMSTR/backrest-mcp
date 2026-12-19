@@ -204,8 +204,9 @@ cd /path/to/backrest-mcp
 pm2 start ecosystem.config.js
 ```
 
-**Install and update from the lock**, so production runs the dependency set CI audits.
-`pip install -e .` leaves already-installed dependencies where they are, however old:
+**Install and update from the lock**, so what runs is the dependency set CI audits.
+`pip install -e .` leaves already-installed dependencies where they are, however old. For a
+checkout `.venv` (a host that runs from the checkout, or development):
 
 ```bash
 cd /path/to/backrest-mcp
@@ -214,7 +215,7 @@ UV_PROJECT_ENVIRONMENT=.venv uv sync --frozen --extra dev   # dev: the live runn
 .venv/bin/python -c "import backrest_mcp.server"
 uv tool run --from "pip-audit==2.10.1" pip-audit --skip-editable \
   --path "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
-pm2 restart backrest-mcp
+pm2 restart backrest-mcp   # only if PM2 runs this .venv; the shipped file runs a release (below)
 ```
 
 The audit should report nothing except, possibly, `pip` itself: pip is venv tooling outside
@@ -225,9 +226,25 @@ The env file must contain `BACKREST_USERNAME`, `BACKREST_PASSWORD`, and (for htt
 including `INFLUXDB_*` and `NATS_*`, goes in the `env` block of `ecosystem.config.js`. That
 block defaults safely (`BACKREST_READONLY=true`, `BACKREST_ALLOW_DESTRUCTIVE=false`).
 
-Before the first start, edit the host-specific values in `ecosystem.config.js`: `cwd` (the
-checkout), `BACKREST_AUDIT_LOG` and `LOG_FILE`. If you enable `restore_snapshot`, create the
-restore prefix first: `mkdir -m 0700 ~/backrest-restore`.
+Before the first start, edit the host-specific values in `ecosystem.config.js`: `script`
+and `cwd` (the venv the server runs from), `BACKREST_AUDIT_LOG` and `LOG_FILE`. If you enable
+`restore_snapshot`, create the restore prefix first: `mkdir -m 0700 ~/backrest-restore`.
+
+### Release layout
+
+The shipped `ecosystem.config.js` runs a venv outside the checkout:
+`/opt/venvs/backrest-mcp/current/bin/python3`, where `current` is a symlink to
+`releases/<commit>`. Each release is a fresh venv built from that commit's `uv.lock` (`uv sync
+--frozen --no-dev --no-editable`), so the checkout can move without changing what runs, and a
+rollback points `current` back at the previous release. On forge, `forge-deploy backrest-mcp`
+builds the release and moves `current`, and `pm2 restart backrest-mcp` picks it up.
+
+PM2 caches a process's script path and env when it is created, so a change to
+`ecosystem.config.js` itself needs `pm2 delete backrest-mcp` and a fresh `pm2 start
+ecosystem.config.js --only backrest-mcp`, run from a clean environment (`env -i HOME=$HOME
+PATH=/usr/local/bin:/usr/bin:/bin ...`): PM2 copies the calling shell's environment into the
+process. The lock-based steps above remain the way to build a checkout `.venv` for development
+and for `scripts/run_live_conformance.py`.
 
 ### HTTP transport
 
