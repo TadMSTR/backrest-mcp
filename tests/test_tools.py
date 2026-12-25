@@ -457,8 +457,8 @@ async def test_get_logs_under_the_cap_is_whole(mcp_server):
     assert data["log"] == "a\nb\n"
 
 
-@pytest.mark.parametrize("max_bytes", [0, -1, -100])
-async def test_get_logs_rejects_a_max_bytes_below_one(mcp_server, max_bytes):
+@pytest.mark.parametrize("max_bytes", [0, -1, -100, 1_000_001, 64 * 1024 * 1024])
+async def test_get_logs_rejects_a_max_bytes_out_of_range(mcp_server, max_bytes):
     with respx.mock(assert_all_called=False) as mock:
         route = mock.post(f"{BASE_URL}/v1.Backrest/GetLogs").mock(
             return_value=httpx.Response(200, content=_connect_stream(["log\n"]))
@@ -918,3 +918,9 @@ def test_freshness_helpers(mcp_server):
     assert srv._as_int(None) is None
     assert srv._as_int("x") is None
     assert abs(srv._now() - time.time()) < 5
+
+
+async def test_get_logs_accepts_max_bytes_at_the_ceiling(mcp_server):
+    data = await _get_logs(mcp_server, ["a\n", "b\n"], max_bytes=1_000_000)
+    assert data["truncated"] is False
+    assert data["log"] == "a\nb\n"

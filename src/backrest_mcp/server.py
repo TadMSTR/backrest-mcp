@@ -630,14 +630,19 @@ async def get_operations(
         return _tool_error("get_operations", e)
 
 
+# get_logs' ceiling on max_bytes: scrubbing and returning a body near the stream cap takes
+# seconds and puts the whole log into the caller's context.
+MAX_LOG_BYTES = 1_000_000
+
+
 @mcp.tool()
 async def get_logs(ref: str, max_bytes: int = 100_000) -> dict:
     """Fetch the log output for an operation.
 
     Args:
         ref: The operation's log reference — the "log:" value surfaced by get_operations.
-        max_bytes: Cap on returned text size, at least 1; when the log is larger, the tail
-                   is kept (errors are usually at the end). Default 100000.
+        max_bytes: Cap on returned text size, from 1 to 1000000; when the log is larger,
+                   the tail is kept (errors are usually at the end). Default 100000.
 
     Returns the decoded log text, scrubbed before truncation: http(s) URLs keep only scheme
     and host, other URLs only the scheme, and credentials (tokens, passwords, Authorization
@@ -647,8 +652,8 @@ async def get_logs(ref: str, max_bytes: int = 100_000) -> dict:
     """
     try:
         validate_backrest_id("ref", ref)
-        if max_bytes < 1:
-            raise ValueError("max_bytes must be at least 1")
+        if not 1 <= max_bytes <= MAX_LOG_BYTES:
+            raise ValueError(f"max_bytes must be between 1 and {MAX_LOG_BYTES}")
     except ValueError as e:
         return _tool_error("get_logs", e)
     client = get_client()
