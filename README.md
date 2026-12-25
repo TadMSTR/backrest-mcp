@@ -77,7 +77,7 @@ A scalar field is kept only if its value is a string, number or boolean.
 
 **Repo URI redaction:**
 
-- An `rclone:` URI that contains `=` (an inline connection string) becomes
+- An `rclone:` URI that contains `=` (an inline connection string), `@` or `://` becomes
   `rclone:[REDACTED]`, whether or not one of its parameters is a URL
   (`endpoint='https://…'`). `rclone:remote:path` is returned unchanged.
 - A URI with `://` is read as a URL only when the text before `://` is `http`, `https`,
@@ -104,8 +104,10 @@ A scalar field is kept only if its value is a string, number or boolean.
 - the multihost `sync` block (instance identity, pairing secrets)
 - any field not named in the tables above
 
-These hook values stay out of every read tool, not only `get_config`: `get_logs` and
-`get_operations` scrub the same values from operation text, as below.
+`get_config` never returns these hook values, but operation text can carry them: `get_logs`
+and `get_operations` return the command a hook ran and its output, scrubbed best-effort (see
+[Operation text](#operation-text)). A secret in a hook command in a shape the scrubber does
+not recognise reaches the caller.
 
 ## Operation text
 
@@ -118,13 +120,21 @@ cut to `max_bytes`), each line is scrubbed:
   and userinfo are dropped, since webhook tokens sit in the path. A URL of any other scheme
   (the Shoutrrr forms such as `discord://`, `telegram://`, `pushbullet://`, whose host slot can
   be the token), and an http(s) URL with an `@` anywhere, becomes `scheme://[REDACTED]`;
-- `rest:`, `s3:` and `rclone:` repo URIs go through the repo URI redaction above;
-- `Authorization:` and `Cookie:`/`Set-Cookie:` values, `Bearer`/`Basic` credentials, and the
-  value of any `key=value`
-  or `key: value` pair whose key contains `token`, `secret`, `passw`, `credential`, or
-  `api`/`access`/`account`/`private` + `key` become `[REDACTED]`. A redacted value ends at
-  whitespace, a quote, `&`, `,` or `;` (a quoted value at its closing quote), so a value that
-  contains one of those keeps the part after it.
+- `rest:`, `s3:` and `rclone:` repo URIs go through the repo URI redaction above. An
+  `rclone:` URI runs to the next whitespace outside quotes, so a quoted parameter with a
+  space in it stays inside the URI;
+- `Authorization` and `Cookie`/`Set-Cookie` values (as a header, or as a quoted JSON field),
+  `Bearer`/`Basic` credentials, and the value of any `key=value` or `key: value` pair, or
+  `--flag value` command-line flag, whose key contains `token`, `secret`, `passw`,
+  `credential`, `authorization`, `cookie`, `requirepass`, or
+  `api`/`access`/`account`/`private` + `key`, or has `pass`, `pwd`, `sas` or `st_key` as a
+  whole part (`RCLONE_CONFIG_<REMOTE>_PASS`, `MYSQL_PWD`, restic's `AZURE_ACCOUNT_SAS` and
+  `ST_KEY`), become `[REDACTED]`. So does the value after `-u`/`--user` when it holds a `:`
+  (`curl -u user:password`).
+
+An unquoted value ends at whitespace, `"`, `'`, `<`, `>`, a backtick, `&`, `,` or `;`, so a
+value that contains one of those keeps the part after it. A quoted value ends at its closing
+quote (a backslash-escaped quote does not close it), or at the end of the line.
 
 Both tools also return `content_trust`, which marks the text as untrusted: restic output
 includes backed-up file names, which anyone who can write to a backed-up path controls.

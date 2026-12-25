@@ -36,9 +36,10 @@ hook commands and targets are never returned (see the README, *get_config output
 `get_logs` and `get_operations` relay operation text that Backrest and restic wrote, so they
 cannot be allowlisted. They scrub URLs and credential-shaped values from it before returning
 it (README, *Operation text*), and mark it untrusted with a `content_trust` field. That
-scrubbing is best-effort: a secret in a shape it does not recognise passes through, and a
-`key=value` secret that contains whitespace, a quote, `&`, `,` or `;` keeps the part after that
-character. Do not
+scrubbing is best-effort: a secret in a shape it does not recognise passes through, and an
+unquoted secret value that contains whitespace, `"`, `'`, `<`, `>`, a backtick, `&`, `,` or `;`
+keeps the part after that character (README, *Operation text*, has the exact rules, including
+quoted values and `rclone:` URIs). Do not
 put secrets in hook commands; a report that the scrubber misses a common credential shape is
 in scope.
 

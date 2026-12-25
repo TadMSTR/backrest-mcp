@@ -131,8 +131,11 @@ Four layered controls gate write and destructive operations:
 - **Operation text is scrubbed and framed** — `get_logs` and `get_operations` relay Backrest
   and restic text, which can hold hook URLs and tokens. Pass any such text through
   `redact.scrub_text` before returning it (for `get_logs`, before truncation), and return
-  `content_trust` beside it. `strip_userinfo` decides its URL branch from `URL_SCHEMES` and
-  `URL_BACKENDS`, never from where `://` appears.
+  `content_trust` beside it. `get_logs` scrubs only the lines its tail comes from, in
+  `asyncio.to_thread`, so a large log neither blocks the event loop nor costs a whole-body
+  scrub. `strip_userinfo` decides its URL branch from `URL_SCHEMES` and `URL_BACKENDS`,
+  never from where `://` appears. A new credential key shape goes in `_SECRET_KEY`, with a
+  test row in `tests/test_redact.py` and a negative row if it can match inside a word.
 - **lru_cache on get_client()** — single BackrestClient instance reused for the server lifetime.
 - **Opt-in write access** — safe default requires no configuration. Set env vars explicitly to unlock.
 
