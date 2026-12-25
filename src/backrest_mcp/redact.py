@@ -228,13 +228,16 @@ def strip_userinfo(uri: str) -> str:
 # character class admits a newline, so nothing matches across lines.
 _STOP = "\\s\"'<>`"
 # A URL of any scheme: http(s), and the Shoutrrr-style URLs hooks use (discord://,
-# telegram://, gotify://, generic+https://).
+# telegram://, gotify://, generic+https://). Only http(s) keeps its host: in several Shoutrrr
+# formats the host slot is the credential (pushbullet://<token>/, ifttt://<webhook id>/).
 _URL = re.compile(rf"([A-Za-z][A-Za-z0-9+.\-]{{0,31}}+)://([^{_STOP}]*+)")
 _HOST = re.compile(r"[A-Za-z0-9.\-_:\[\]%]*")
 # restic repo URIs, run through strip_userinfo. An rclone connection string runs to the next
 # whitespace, since its values may be quoted ('https://…').
 _RESTIC_URI = re.compile(rf"(?:rclone:\S++|(?:rest|s3):[^{_STOP}]++)")
-_AUTH_HEADER = re.compile(r"(?i)((?:proxy-)?authorization[\"']?[ \t]*+[:=][ \t]*+)[^\r\n\"']++")
+_AUTH_HEADER = re.compile(
+    r"(?i)((?:proxy-)?authorization|(?:set-)?cookie)([\"']?[ \t]*+[:=][ \t]*+)[^\r\n\"']++"
+)
 _BEARER = re.compile(r"(?i)(bearer|basic)([ \t]++)[A-Za-z0-9._~+/=\-]++")
 # A key and its separator. Only a credential-named key consumes its value, so a pair nested
 # in another pair's value (--header='X-Token: …') is still found.
@@ -250,7 +253,7 @@ _SECRET_KEY = re.compile(
 
 def _scrub_url(m: re.Match) -> str:
     scheme, rest = m.group(1), m.group(2)
-    if "@" in rest:
+    if "@" in rest or scheme.lower() not in ("http", "https"):
         return f"{scheme}://{REDACTED}"
     host = re.split(r"[/?#]", rest, maxsplit=1)[0]
     if not _HOST.fullmatch(host):
@@ -278,7 +281,7 @@ def _scrub_key_values(line: str) -> str:
 def _scrub_line(line: str) -> str:
     line = _RESTIC_URI.sub(lambda m: strip_userinfo(m.group(0)), line)
     line = _URL.sub(_scrub_url, line)
-    line = _AUTH_HEADER.sub(lambda m: m.group(1) + REDACTED, line)
+    line = _AUTH_HEADER.sub(lambda m: m.group(1) + m.group(2) + REDACTED, line)
     line = _BEARER.sub(lambda m: m.group(1) + m.group(2) + REDACTED, line)
     return _scrub_key_values(line)
 
@@ -290,12 +293,14 @@ def scrub_text(text: str) -> str:
     of ``get_config``. A command hook logs the script it ran, and a failed webhook hook
     reports a Go ``url.Error`` holding the full request URL, token included. Line by line:
 
-    - every ``scheme://…`` URL becomes ``scheme://host[:port]/[REDACTED]``. The path, query,
-      fragment and userinfo are dropped, since webhook tokens sit in the path (Discord
-      ``/api/webhooks/<id>/<token>``, Telegram ``/bot<token>/…``). A URL with an ``@``
-      anywhere, or a host that is not a plain host, becomes ``scheme://[REDACTED]``;
+    - every ``http(s)://…`` URL becomes ``scheme://host[:port]/[REDACTED]``. The path,
+      query, fragment and userinfo are dropped, since webhook tokens sit in the path (Discord
+      ``/api/webhooks/<id>/<token>``, Telegram ``/bot<token>/…``). A URL of any other scheme
+      (the Shoutrrr forms, whose host slot can be the token), a URL with an ``@`` anywhere,
+      or one whose host is not a plain host becomes ``scheme://[REDACTED]``;
     - restic ``rest:``, ``s3:`` and ``rclone:`` repo URIs go through ``strip_userinfo``;
-    - ``Authorization:`` values, ``Bearer``/``Basic`` credentials, and the value of any
+    - ``Authorization:`` and ``Cookie:``/``Set-Cookie:`` values, ``Bearer``/``Basic``
+      credentials, and the value of any
       ``key=value`` or ``key: value`` pair whose key contains ``token``, ``secret``,
       ``passw``, ``credential``, or ``api``/``access``/``account``/``private`` + ``key``
       (``_`` or ``-`` allowed between) become ``[REDACTED]``. A redacted value ends at

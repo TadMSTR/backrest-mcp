@@ -114,11 +114,13 @@ wrote. A failed webhook hook reports the full request URL, token included, and a
 hook logs the command it ran. Before that text is returned (and, for `get_logs`, before it is
 cut to `max_bytes`), each line is scrubbed:
 
-- every `scheme://…` URL becomes `scheme://host[:port]/[REDACTED]`: path, query, fragment
-  and userinfo are dropped, since webhook tokens sit in the path. A URL with an `@` anywhere
-  becomes `scheme://[REDACTED]`;
+- every `http(s)://…` URL becomes `scheme://host[:port]/[REDACTED]`: path, query, fragment
+  and userinfo are dropped, since webhook tokens sit in the path. A URL of any other scheme
+  (the Shoutrrr forms such as `discord://`, `telegram://`, `pushbullet://`, whose host slot can
+  be the token), and an http(s) URL with an `@` anywhere, becomes `scheme://[REDACTED]`;
 - `rest:`, `s3:` and `rclone:` repo URIs go through the repo URI redaction above;
-- `Authorization:` values, `Bearer`/`Basic` credentials, and the value of any `key=value`
+- `Authorization:` and `Cookie:`/`Set-Cookie:` values, `Bearer`/`Basic` credentials, and the
+  value of any `key=value`
   or `key: value` pair whose key contains `token`, `secret`, `passw`, `credential`, or
   `api`/`access`/`account`/`private` + `key` become `[REDACTED]`. A redacted value ends at
   whitespace, a quote, `&`, `,` or `;` (a quoted value at its closing quote), so a value that

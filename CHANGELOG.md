@@ -19,8 +19,9 @@
 - **`get_logs` and `get_operations` scrub operation text** (code review e9a4308c21e25b96).
   Both relayed Backrest's text verbatim, and a failed webhook hook's message holds the full
   request URL with its token, which `get_config` was written to keep out. A new
-  `redact.scrub_text` reduces every URL to scheme and host and redacts repo URI userinfo,
-  `Authorization` and `Bearer` values and credential-named `key=value` pairs. `get_logs`
+  `redact.scrub_text` reduces every http(s) URL to scheme and host, redacts any other URL
+  (Shoutrrr forms) after its scheme, and redacts repo URI userinfo, `Authorization`, `Cookie`
+  and `Bearer` values and credential-named `key=value` pairs, nested ones included. `get_logs`
   scrubs before truncating, so a secret across the cut is never half-kept. Both tools now
   return `content_trust`, which marks the text, backed-up file names included, as untrusted
   data, not instructions. The scrubber is best-effort; SECURITY.md says so.
