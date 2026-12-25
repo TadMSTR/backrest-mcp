@@ -131,9 +131,10 @@ cut to `max_bytes`), each line is scrubbed:
   as a whole part, separated by `_`, `-` or `.` or in camelCase (`RCLONE_CONFIG_<REMOTE>_PASS`,
   `MYSQL_PWD`, restic's `AZURE_ACCOUNT_SAS` and `ST_KEY`, rclone's `--b2-key`, Gotify's
   `X-Gotify-Key`, `dbPass`), become `[REDACTED]`. So does the value after `-u`/`--user` or
-  `-U`/`--proxy-user` when it holds a `:` (`curl -u user:password`). ANSI escape sequences
-  (colour codes) are removed first. A whole-part `key` also redacts ordinary values such as
-  `sort_key=`: that trade is deliberate.
+  `-U`/`--proxy-user` when it holds a `:` (`curl -u user:password`). Terminal escape
+  sequences (ANSI colour codes, OSC titles and links, charset selects) are removed first.
+  A whole-part `key` also redacts ordinary values such as `sort_key=`: that trade is
+  deliberate.
 
 An unquoted value ends at whitespace, `"`, `'`, `<`, `>`, a backtick, `&`, `,` or `;`, so a
 value that contains one of those keeps the part after it. A quoted value ends at its closing

@@ -362,6 +362,10 @@ def test_scrub_text_leaves_ordinary_restic_output_alone(line):
     assert scrub_text(line) == line
 
 
+def test_scrub_text_drops_escape_sequences_and_keeps_the_text():
+    assert scrub_text("\x1b[31merror\x1b[0m: \x1b(Bdone\x1b]0;t\x07!\n") == "error: done!\n"
+
+
 def test_scrub_text_keeps_line_structure():
     text = "a\npassword=SECRET\r\nb"
     assert scrub_text(text) == "a\npassword=[REDACTED]\r\nb"
@@ -389,6 +393,9 @@ def test_scrub_text_keeps_line_structure():
         "x_pass=" * 30_000,
         "\x1b[" * 60_000,
         "\x1b[31m" * 30_000,
+        "\x1b]" * 60_000,
+        "\x1b(" * 60_000,
+        "\x1b[" + "1;" * 100_000,
         "x_key " * 30_000,
         "-U a:" * 40_000,
     ],
@@ -419,6 +426,12 @@ _ANSI = "\x1b[31m"
         f"{_ANSI}pass=SECRET",
         f"{_ANSI}--b2-key SECRET",
         "\x1b[1;31mkey=SECRET",
+        "\x1b(B--token SECRET",
+        "\x1bM--token SECRET",
+        "\x9b31m--token SECRET",
+        "\x1b]0;title\x07--token SECRET",
+        "\x1b]8;;https://h/\x1b\\pass=SECRET",
+        "\x1b]0;--token SECRET",
         "x" * 40 + "https://discord.com/api/webhooks/1/SECRET",
         "error:rest:https://u:SECRET@h/r",
         "xAuthorization: SECRET",

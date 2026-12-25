@@ -223,11 +223,11 @@ def strip_userinfo(uri: str) -> str:
 # possessive, so a 100 kB log line cannot backtrack (ReDoS). None is anchored on the
 # character before it, since text glued in front (a long word) would then hide the secret
 # behind it. The lookbehinds in _KEY_VALUE, _FLAG and _USER_FLAG do refuse a match right after
-# a letter, and an ANSI escape sequence ends in one (\x1b[31m), so _scrub_line removes ANSI
-# CSI sequences first. After that, _KEY_VALUE's key is searched for a credential word
-# anywhere in it, so a glued prefix lengthens the key without hiding the word; a whole-part
-# word (pass, key) still needs a separator before it. No character class admits a newline,
-# so nothing matches across lines.
+# a letter, and a terminal escape sequence usually ends in one (\x1b[31m, \x1b(B), so
+# _scrub_line removes escape sequences (_ANSI) first. After that, _KEY_VALUE's key is
+# searched for a credential word anywhere in it, so a glued prefix lengthens the key without
+# hiding the word; a whole-part word (pass, key) still needs a separator before it. No
+# character class admits a newline, so nothing matches across lines.
 _STOP = "\\s\"'<>`"
 # A URL of any scheme: http(s), and the Shoutrrr-style URLs hooks use (discord://,
 # telegram://, gotify://, generic+https://). Only http(s) keeps its host: in several Shoutrrr
@@ -251,9 +251,15 @@ _KEY_VALUE = re.compile(r"(?<![A-Za-z0-9_.\-])([A-Za-z0-9_.\-]++)([\"']?[ \t]*+[
 _FLAG = re.compile(r"(?<![A-Za-z0-9_.\-])(--?[A-Za-z][A-Za-z0-9_.\-]*+)([ \t]++)")
 # curl's -u/--user and -U/--proxy-user user:password, with either separator.
 _USER_FLAG = re.compile(r"(?<![A-Za-z0-9_.\-])(-[uU]|--user|--proxy-user)([ \t]++|=)")
-# ANSI CSI escape sequences (colour codes and the like). Each ends in a letter, which would
-# make the lookbehinds above refuse a flag or key glued to it.
-_ANSI_CSI = re.compile(r"\x1b\[[0-?]*+[ -/]*+[@-~]")
+# Terminal escape sequences (ECMA-48): CSI (colour codes, 7- or 8-bit), string sequences (OSC
+# titles and hyperlinks, DCS, ...) to their terminator or the end of the line, and the short
+# ESC forms (charset selects such as ESC ( B, two-byte ESC M). Most end in a letter, which
+# would make the lookbehinds above refuse a flag or key glued to it.
+_ANSI = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*+[ -/]*+[@-~]"
+    r"|(?:\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\x07\x1b\x9c\r\n]*+(?:\x07|\x1b\\|\x9c)?"
+    r"|\x1b[ -/]*+[0-~]"
+)
 # A quoted value runs to its closing quote, past backslash-escaped quotes, or to the end of
 # the line if there is none.
 _VALUE = re.compile(rf"\"(?:[^\"\\\r\n]|\\.)*+\"?|'(?:[^'\\\r\n]|\\.)*+'?|[^{_STOP}&,;]++")
@@ -312,7 +318,7 @@ def _secret_key(key: str) -> bool:
 
 
 def _scrub_line(line: str) -> str:
-    line = _ANSI_CSI.sub("", line)
+    line = _ANSI.sub("", line)
     line = _RESTIC_URI.sub(lambda m: strip_userinfo(m.group(0)), line)
     line = _URL.sub(_scrub_url, line)
     line = _AUTH_HEADER.sub(lambda m: m.group(1) + m.group(2) + REDACTED, line)
@@ -347,7 +353,8 @@ def scrub_text(text: str) -> str:
       ``[REDACTED]``. So does the value after ``-u``/``--user`` or ``-U``/``--proxy-user``
       when it holds a ``:`` (``curl -u user:password``).
 
-    ANSI escape sequences (colour codes) are removed from the text first.
+    Terminal escape sequences (ANSI colour codes, OSC titles and links, charset selects) are
+    removed from the text first.
 
     An unquoted value ends at whitespace, ``"``, ``'``, ``<``, ``>``, a backtick, ``&``,
     ``,`` or ``;``, so a value containing one of those keeps the part after it. A quoted
