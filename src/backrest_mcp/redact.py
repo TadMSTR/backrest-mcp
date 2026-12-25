@@ -263,14 +263,15 @@ _VALUE = re.compile(rf"\"(?:[^\"\\\r\n]|\\.)*+\"?|'(?:[^'\\\r\n]|\\.)*+'?|[^{_ST
 # RCLONE_CONFIG_X_KEY) and Gotify's X-Gotify-Key header. pass, pwd, sas, key and st_key count
 # only as a whole part of the key (between _, - or . or at either end), so
 # RCLONE_CONFIG_X_PASS, MYSQL_PWD and --pass match and passive, compass, keyboard and monkey
-# do not. A camelCase part (dbPass, sftpKey) counts too: Pass, Pwd, Sas or Key after a
-# lowercase letter or digit, at the end or before an uppercase letter or separator.
+# do not. A camelCase part (dbPass, sftpKey) counts too (_CAMEL_SECRET_KEY, case-sensitive):
+# Pass, Pwd, Sas or Key after a lowercase letter or digit, at the end or before an uppercase
+# letter or separator.
 _SECRET_KEY = re.compile(
     r"(?i)token|secret|passw|passphrase|credential|authorization|cookie|requirepass"
     r"|(?:api|access|account|private)[_-]?key"
     r"|(?:^|[_.\-])(?:pass|pwd|sas|key|st[_-]?key)(?:$|[_.\-])"
-    r"|(?-i:[a-z0-9](?:Pass|Pwd|Sas|Key)(?:$|[A-Z_.\-]))"
 )
+_CAMEL_SECRET_KEY = re.compile(r"[a-z0-9](?:Pass|Pwd|Sas|Key)(?:$|[A-Z_.\-])")
 
 
 def _scrub_url(m: re.Match) -> str:
@@ -307,7 +308,7 @@ def _scrub_pairs(line: str, pattern: re.Pattern, key_ok, value_ok=None) -> str:
 
 
 def _secret_key(key: str) -> bool:
-    return _SECRET_KEY.search(key) is not None
+    return _SECRET_KEY.search(key) is not None or _CAMEL_SECRET_KEY.search(key) is not None
 
 
 def _scrub_line(line: str) -> str:
