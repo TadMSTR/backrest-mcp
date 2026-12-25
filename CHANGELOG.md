@@ -1,6 +1,38 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.2] — 2026-12-25
+
+### Security
+
+- **An rclone repo URI with a URL parameter is redacted.**
+  `strip_userinfo` chose its URL branch whenever `://` appeared anywhere, so an inline rclone
+  connection string with a URL parameter, such as
+  `rclone::s3,…,secret_access_key=…,endpoint='https://…':bucket` or
+  `rclone::webdav,url='https://…',user=…,pass=…:p`, came back whole from `get_config`,
+  `list_plans` and `find_plan_for_path`. The branch now comes from the backend prefix: an
+  `rclone:` URI with any `=`, `@` or `://` is `rclone:[REDACTED]`, and only `http`, `https`, `sftp`,
+  `rest:http(s)` and `s3:http(s)` (restic's URL forms) take the URL branch. Any other URI
+  with `://` is redacted after its backend prefix.
+- **`envKeys` lists env var names only.** An entry whose name is not a valid variable name, or
+  whose value is empty or all `=`, is dropped, so a bare base64 value with `=` padding no
+  longer shows as its own prefix.
+- **`get_logs` and `get_operations` scrub operation text.**
+  Both relayed Backrest's text verbatim, and a failed webhook hook's message holds the full
+  request URL with its token, which `get_config` was written to keep out. A new
+  `redact.scrub_text` reduces every http(s) URL to scheme and host, redacts any other URL
+  (Shoutrrr forms) after its scheme, and redacts repo URI userinfo, `Authorization`, `Cookie`
+  and `Bearer` values (JSON-quoted ones included), credential-named `key=value` pairs and
+  `--flag value` flags, nested ones included, and `curl -u user:password`. The key names cover
+  restic's own credential variables (`RESTIC_PASSWORD`, `B2_ACCOUNT_KEY`, `AZURE_ACCOUNT_KEY`,
+  `AZURE_ACCOUNT_SAS`, `ST_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`), `pass`/`pwd`/`key` forms such
+  as `RCLONE_CONFIG_<REMOTE>_PASS`, `MYSQL_PWD`, rclone's `--b2-key` and Gotify's
+  `X-Gotify-Key`, `passphrase` keys, and curl's `--proxy-user`. Terminal escape sequences (ANSI colour
+  codes and the like) are removed before matching, so one cannot shield a flag or key. `get_logs` scrubs the lines its tail comes
+  from before truncating, so a secret across the cut is never half-kept, and it scrubs off the
+  event loop, so a large log does not stall other tool calls. `max_bytes` must be between 1 and
+  1000000. Both tools now
+  return `content_trust`, which marks the text, backed-up file names included, as untrusted
+  data, not instructions. The scrubber is best-effort; SECURITY.md says so.
 
 ### Changed
 - **The PM2 app runs from a release venv outside the checkout.** `ecosystem.config.js` now runs

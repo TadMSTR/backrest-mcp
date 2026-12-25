@@ -21,8 +21,8 @@ browsing snapshot contents, triggering backups, running repo maintenance tasks, 
 - `list_snapshots(repo_id?, plan_id?)` — List snapshots; no args → enumerate all repos, tag each
 - `list_snapshot_files(repo_id, snapshot_id, path?)` — Browse files (repo_id resolved to GUID internally)
 - `get_summary()` — 30-day dashboard stats per repo and plan
-- `get_operations(plan_id?, repo_id?, limit?)` — Recent operations with status icons + log refs
-- `get_logs(ref, max_bytes?)` — Read an operation's log (ref surfaced by `get_operations`; Connect stream)
+- `get_operations(plan_id?, repo_id?, limit?)` — Recent operations with status icons + log refs; messages scrubbed, `content_trust` set
+- `get_logs(ref, max_bytes?)` — Read an operation's log (ref surfaced by `get_operations`; Connect stream), scrubbed before truncation, `content_trust` set
 - `get_download_url(operation_id, file_path)` — Signed URL for a restored file
 
 **Registered when `BACKREST_READONLY=false`:**
@@ -128,6 +128,14 @@ Four layered controls gate write and destructive operations:
   allowlisted keys. `_list_repos` reads the raw config for `guid` resolution only (#1176).
   The nested policy messages have their own allowlists (`REPO_MESSAGES`, `PLAN_MESSAGES`),
   pinned by a test; a new Backrest field is dropped until it is named there (F-04).
+- **Operation text is scrubbed and framed** — `get_logs` and `get_operations` relay Backrest
+  and restic text, which can hold hook URLs and tokens. Pass any such text through
+  `redact.scrub_text` before returning it (for `get_logs`, before truncation), and return
+  `content_trust` beside it. `get_logs` scrubs only the lines its tail comes from, in
+  `asyncio.to_thread`, so a large log neither blocks the event loop nor costs a whole-body
+  scrub. `strip_userinfo` decides its URL branch from `URL_SCHEMES` and `URL_BACKENDS`,
+  never from where `://` appears. A new credential key shape goes in `_SECRET_KEY`, with a
+  test row in `tests/test_redact.py` and a negative row if it can match inside a word.
 - **lru_cache on get_client()** — single BackrestClient instance reused for the server lifetime.
 - **Opt-in write access** — safe default requires no configuration. Set env vars explicitly to unlock.
 
