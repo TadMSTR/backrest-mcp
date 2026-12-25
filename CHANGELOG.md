@@ -24,11 +24,13 @@
   and `Bearer` values (JSON-quoted ones included), credential-named `key=value` pairs and
   `--flag value` flags, nested ones included, and `curl -u user:password`. The key names cover
   restic's own credential variables (`RESTIC_PASSWORD`, `B2_ACCOUNT_KEY`, `AZURE_ACCOUNT_KEY`,
-  `AZURE_ACCOUNT_SAS`, `ST_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`) and `pass`/`pwd` forms such
-  as `RCLONE_CONFIG_<REMOTE>_PASS` and `MYSQL_PWD`. `get_logs` scrubs the lines its tail comes
+  `AZURE_ACCOUNT_SAS`, `ST_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`), `pass`/`pwd`/`key` forms such
+  as `RCLONE_CONFIG_<REMOTE>_PASS`, `MYSQL_PWD`, rclone's `--b2-key` and Gotify's
+  `X-Gotify-Key`, `passphrase` keys, and curl's `--proxy-user`. ANSI colour codes are removed
+  before matching, so one cannot shield a flag or key. `get_logs` scrubs the lines its tail comes
   from before truncating, so a secret across the cut is never half-kept, and it scrubs off the
-  event loop, so a large log does not stall other tool calls. `max_bytes` below 1 is now an
-  error. Both tools now
+  event loop, so a large log does not stall other tool calls. `max_bytes` must be between 1 and
+  1000000. Both tools now
   return `content_trust`, which marks the text, backed-up file names included, as untrusted
   data, not instructions. The scrubber is best-effort; SECURITY.md says so.
 

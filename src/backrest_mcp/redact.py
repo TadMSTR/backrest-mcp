@@ -221,11 +221,13 @@ def strip_userinfo(uri: str) -> str:
 
 # scrub_text patterns. Every pattern is linear in its input: every repeat is bounded or
 # possessive, so a 100 kB log line cannot backtrack (ReDoS). None is anchored on the
-# character before it, since text glued in front (an ANSI colour code ending in a letter, a
-# long word) would then hide the secret behind it. The lookbehinds in _KEY_VALUE and _FLAG
-# only mark where a key run starts, and the key is searched for a credential word anywhere in
-# it, so a glued prefix lengthens the key without hiding the word. No character class admits
-# a newline, so nothing matches across lines.
+# character before it, since text glued in front (a long word) would then hide the secret
+# behind it. The lookbehinds in _KEY_VALUE, _FLAG and _USER_FLAG do refuse a match right after
+# a letter, and an ANSI escape sequence ends in one (\x1b[31m), so _scrub_line removes ANSI
+# CSI sequences first. After that, _KEY_VALUE's key is searched for a credential word
+# anywhere in it, so a glued prefix lengthens the key without hiding the word; a whole-part
+# word (pass, key) still needs a separator before it. No character class admits a newline,
+# so nothing matches across lines.
 _STOP = "\\s\"'<>`"
 # A URL of any scheme: http(s), and the Shoutrrr-style URLs hooks use (discord://,
 # telegram://, gotify://, generic+https://). Only http(s) keeps its host: in several Shoutrrr
@@ -247,20 +249,27 @@ _BEARER = re.compile(r"(?i)(bearer|basic)([ \t]++)[A-Za-z0-9._~+/=\-]++")
 _KEY_VALUE = re.compile(r"(?<![A-Za-z0-9_.\-])([A-Za-z0-9_.\-]++)([\"']?[ \t]*+[:=][ \t]*+)")
 # A command-line flag and the whitespace before its value (--token <v>, --password <v>).
 _FLAG = re.compile(r"(?<![A-Za-z0-9_.\-])(--?[A-Za-z][A-Za-z0-9_.\-]*+)([ \t]++)")
-# curl's -u/--user user:password, with either separator.
-_USER_FLAG = re.compile(r"(?<![A-Za-z0-9_.\-])(-u|--user)([ \t]++|=)")
+# curl's -u/--user and -U/--proxy-user user:password, with either separator.
+_USER_FLAG = re.compile(r"(?<![A-Za-z0-9_.\-])(-[uU]|--user|--proxy-user)([ \t]++|=)")
+# ANSI CSI escape sequences (colour codes and the like). Each ends in a letter, which would
+# make the lookbehinds above refuse a flag or key glued to it.
+_ANSI_CSI = re.compile(r"\x1b\[[0-?]*+[ -/]*+[@-~]")
 # A quoted value runs to its closing quote, past backslash-escaped quotes, or to the end of
 # the line if there is none.
 _VALUE = re.compile(rf"\"(?:[^\"\\\r\n]|\\.)*+\"?|'(?:[^'\\\r\n]|\\.)*+'?|[^{_STOP}&,;]++")
 # Key names whose value is a credential. account/private key and credential cover restic's
 # own B2_ACCOUNT_KEY, AZURE_ACCOUNT_KEY and GOOGLE_APPLICATION_CREDENTIALS; sas and st_key
-# its AZURE_ACCOUNT_SAS and swift ST_KEY. pass, pwd, sas and st_key count only as a whole
-# part of the key (between _, - or . or at either end), so RCLONE_CONFIG_X_PASS, MYSQL_PWD
-# and --pass match and passive or compass do not.
+# its AZURE_ACCOUNT_SAS and swift ST_KEY; key rclone's backend keys (--b2-key,
+# RCLONE_CONFIG_X_KEY) and Gotify's X-Gotify-Key header. pass, pwd, sas, key and st_key count
+# only as a whole part of the key (between _, - or . or at either end), so
+# RCLONE_CONFIG_X_PASS, MYSQL_PWD and --pass match and passive, compass, keyboard and monkey
+# do not. A camelCase part (dbPass, sftpKey) counts too: Pass, Pwd, Sas or Key after a
+# lowercase letter or digit, at the end or before an uppercase letter or separator.
 _SECRET_KEY = re.compile(
-    r"(?i)token|secret|passw|credential|authorization|cookie|requirepass"
+    r"(?i)token|secret|passw|passphrase|credential|authorization|cookie|requirepass"
     r"|(?:api|access|account|private)[_-]?key"
-    r"|(?:^|[_.\-])(?:pass|pwd|sas|st[_-]?key)(?:$|[_.\-])"
+    r"|(?:^|[_.\-])(?:pass|pwd|sas|key|st[_-]?key)(?:$|[_.\-])"
+    r"|(?-i:[a-z0-9](?:Pass|Pwd|Sas|Key)(?:$|[A-Z_.\-]))"
 )
 
 
@@ -302,13 +311,14 @@ def _secret_key(key: str) -> bool:
 
 
 def _scrub_line(line: str) -> str:
+    line = _ANSI_CSI.sub("", line)
     line = _RESTIC_URI.sub(lambda m: strip_userinfo(m.group(0)), line)
     line = _URL.sub(_scrub_url, line)
     line = _AUTH_HEADER.sub(lambda m: m.group(1) + m.group(2) + REDACTED, line)
     line = _BEARER.sub(lambda m: m.group(1) + m.group(2) + REDACTED, line)
     line = _scrub_pairs(line, _KEY_VALUE, _secret_key)
     line = _scrub_pairs(line, _FLAG, _secret_key)
-    # curl -u user:password: only a value holding ":" is a password.
+    # curl -u/-U user:password: only a value holding ":" is a password.
     return _scrub_pairs(line, _USER_FLAG, lambda _key: True, lambda value: ":" in value)
 
 
@@ -330,10 +340,13 @@ def scrub_text(text: str) -> str:
       field), ``Bearer``/``Basic`` credentials, and the value of any ``key=value`` or
       ``key: value`` pair, or ``--flag value`` flag, whose key contains ``token``,
       ``secret``, ``passw``, ``credential``, ``authorization``, ``cookie``, ``requirepass``,
-      or ``api``/``access``/``account``/``private`` + ``key`` (``_`` or ``-`` allowed
-      between), or has ``pass``, ``pwd``, ``sas`` or ``st_key`` as a whole part, become
-      ``[REDACTED]``. So does the value after ``-u``/``--user`` when it holds a ``:``
-      (``curl -u user:password``).
+      ``passphrase``, or ``api``/``access``/``account``/``private`` + ``key`` (``_`` or
+      ``-`` allowed between), or has ``pass``, ``pwd``, ``sas``, ``key`` or ``st_key`` as a
+      whole part (separated by ``_``, ``-`` or ``.``, or camelCase: ``dbPass``), become
+      ``[REDACTED]``. So does the value after ``-u``/``--user`` or ``-U``/``--proxy-user``
+      when it holds a ``:`` (``curl -u user:password``).
+
+    ANSI escape sequences (colour codes) are removed from the text first.
 
     An unquoted value ends at whitespace, ``"``, ``'``, ``<``, ``>``, a backtick, ``&``,
     ``,`` or ``;``, so a value containing one of those keeps the part after it. A quoted

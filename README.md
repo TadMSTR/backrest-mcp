@@ -21,7 +21,7 @@ Python/FastMCP rewrite of `backrest-mcp-server`. Covers the full useful surface 
 | `list_snapshot_files` | Browse files within a snapshot | `repo_id`, `snapshot_id`, `path` (default `/`) | `path`, `entries[]` | none |
 | `get_summary` | 30-day dashboard stats per repo and plan | none | Per-repo and per-plan backup counts, bytes, snapshot totals, next backup time | none |
 | `get_operations` | Recent operation history with status icons + log refs; each message is scrubbed (see [Operation text](#operation-text)) | `plan_id`, `repo_id` (optional), `limit` (default 20) | `operations` (formatted lines), `count`, `content_trust` | none |
-| `get_logs` | Read an operation's log output, scrubbed before truncation (see [Operation text](#operation-text)) | `ref` (from `get_operations`), `max_bytes` (default 100000; tail kept) | `ref`, `bytes`, `truncated`, `log`, `content_trust` | none |
+| `get_logs` | Read an operation's log output, scrubbed before truncation (see [Operation text](#operation-text)) | `ref` (from `get_operations`), `max_bytes` (1 to 1000000, default 100000; tail kept) | `ref`, `bytes`, `truncated`, `log`, `content_trust` | none |
 | `get_download_url` | Signed download URL for a restored file | `operation_id`, `file_path` | `url`, `operation_id`, `file_path` | none |
 | `trigger_backup` | Trigger a backup plan | `plan_id`, `dry_run` (default false) | Backrest's response | `BACKREST_READONLY=false` |
 | `do_repo_task` | Run maintenance on a repo | `repo_id`, `task` (`index` / `prune` / `check` / `stats` / `unlock` / `forget`) | Backrest's response | `BACKREST_READONLY=false` |
@@ -126,11 +126,14 @@ cut to `max_bytes`), each line is scrubbed:
 - `Authorization` and `Cookie`/`Set-Cookie` values (as a header, or as a quoted JSON field),
   `Bearer`/`Basic` credentials, and the value of any `key=value` or `key: value` pair, or
   `--flag value` command-line flag, whose key contains `token`, `secret`, `passw`,
-  `credential`, `authorization`, `cookie`, `requirepass`, or
-  `api`/`access`/`account`/`private` + `key`, or has `pass`, `pwd`, `sas` or `st_key` as a
-  whole part (`RCLONE_CONFIG_<REMOTE>_PASS`, `MYSQL_PWD`, restic's `AZURE_ACCOUNT_SAS` and
-  `ST_KEY`), become `[REDACTED]`. So does the value after `-u`/`--user` when it holds a `:`
-  (`curl -u user:password`).
+  `credential`, `authorization`, `cookie`, `requirepass`, `passphrase`, or
+  `api`/`access`/`account`/`private` + `key`, or has `pass`, `pwd`, `sas`, `key` or `st_key`
+  as a whole part, separated by `_`, `-` or `.` or in camelCase (`RCLONE_CONFIG_<REMOTE>_PASS`,
+  `MYSQL_PWD`, restic's `AZURE_ACCOUNT_SAS` and `ST_KEY`, rclone's `--b2-key`, Gotify's
+  `X-Gotify-Key`, `dbPass`), become `[REDACTED]`. So does the value after `-u`/`--user` or
+  `-U`/`--proxy-user` when it holds a `:` (`curl -u user:password`). ANSI escape sequences
+  (colour codes) are removed first. A whole-part `key` also redacts ordinary values such as
+  `sort_key=`: that trade is deliberate.
 
 An unquoted value ends at whitespace, `"`, `'`, `<`, `>`, a backtick, `&`, `,` or `;`, so a
 value that contains one of those keeps the part after it. A quoted value ends at its closing

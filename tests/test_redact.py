@@ -312,6 +312,22 @@ def test_env_keys_are_env_var_names_only():
         ("rclone::s3,secret_access_key='a SECRET':bucket done", "rclone:[REDACTED] done"),
         ('rclone::s3,secret_access_key="a SECRET":bucket', "rclone:[REDACTED]"),
         ("rclone::s3,secret_access_key='SECRET unterminated", "rclone:[REDACTED]"),
+        # key as a whole part: rclone backend keys and Gotify's header
+        ("rclone --b2-key SECRET ls", "--b2-key [REDACTED] ls"),
+        ("RCLONE_B2_KEY=SECRET x=1", "x=1"),
+        ("RCLONE_CONFIG_REMOTE_KEY=SECRET", "RCLONE_CONFIG_REMOTE_KEY=[REDACTED]"),
+        ("rclone --azureblob-key=SECRET ls", "--azureblob-key=[REDACTED] ls"),
+        ("rclone --sftp-key-pem SECRET ls", "--sftp-key-pem [REDACTED] ls"),
+        ("curl -H 'X-Gotify-Key: SECRET' https://h/message", "X-Gotify-Key: [REDACTED]"),
+        # passphrase anywhere in the key, and camelCase parts
+        ("BORG_PASSPHRASE=SECRET", "BORG_PASSPHRASE=[REDACTED]"),
+        ("PASSPHRASE=SECRET", "PASSPHRASE=[REDACTED]"),
+        ('{"passphrase": "SECRET", "id": 1}', '"id": 1'),
+        ('{"dbPass": "SECRET", "id": 1}', '"id": 1'),
+        ('{"sftpKey": "SECRET", "id": 1}', '"id": 1'),
+        # curl's proxy credentials
+        ("curl --proxy-user bob:SECRET https://h/x", "--proxy-user [REDACTED]"),
+        ("curl -U bob:SECRET https://h/x", "-U [REDACTED]"),
     ],
 )
 def test_scrub_text_removes_the_secret(text, kept):
@@ -332,6 +348,9 @@ def test_scrub_text_removes_the_secret(text, kept):
         "token=, none set\n",
         "passive=1 compass=2 bypass=3 passport=4\n",
         "curl -u bob https://h\n",
+        "keyboard=us monkey=1 keys=3 turnkey=4 hotkeyboard=5\n",
+        "sortKeys=1 dbPassive=2 monkeyKey9=3\n",
+        "curl -U bob https://h\n",
         "",
     ],
 )
@@ -364,6 +383,10 @@ def test_scrub_text_keeps_line_structure():
         "rclone:" + "'a" * 100_000,
         "rclone:'" + "a" * 200_000,
         "x_pass=" * 30_000,
+        "\x1b[" * 60_000,
+        "\x1b[31m" * 30_000,
+        "x_key " * 30_000,
+        "-U a:" * 40_000,
     ],
 )
 def test_scrub_text_is_linear_on_a_long_line(line):
@@ -385,6 +408,13 @@ _ANSI = "\x1b[31m"
         f"{_ANSI}Bearer SECRET",
         f"{_ANSI}Authorization: Basic SECRET",
         f"{_ANSI}password=SECRET",
+        # an escape sequence ends in a letter; it must not shield a flag or whole-part key
+        f"{_ANSI}--token SECRET",
+        "\x1b[0m--password SECRET",
+        f"{_ANSI}-u bob:SECRET",
+        f"{_ANSI}pass=SECRET",
+        f"{_ANSI}--b2-key SECRET",
+        "\x1b[1;31mkey=SECRET",
         "x" * 40 + "https://discord.com/api/webhooks/1/SECRET",
         "error:rest:https://u:SECRET@h/r",
         "xAuthorization: SECRET",
