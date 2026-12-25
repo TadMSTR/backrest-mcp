@@ -200,7 +200,7 @@ def test_unknown_policy_keys_reports_names_not_values():
 
 
 # ---------------------------------------------------------------------------
-# 9277d8cc78fbd27c: the URL branch comes from an allowlist, not from where "://" appears
+# strip_userinfo: the URL branch comes from an allowlist, not from where "://" appears
 # ---------------------------------------------------------------------------
 
 _MINIO = (
@@ -215,6 +215,11 @@ _MINIO = (
         (_MINIO, "rclone:[REDACTED]"),
         ("rclone::webdav,url='https://h/',user=u,pass=P:p", "rclone:[REDACTED]"),
         ("rclone::s3,endpoint=https://h,secret_access_key=K:bucket", "rclone:[REDACTED]"),
+        # an rclone: URI with URL userinfo and no "=" is still redacted
+        ("rclone:remote:https://u:p@h/x", "rclone:[REDACTED]"),
+        ("rclone:remote:u:p@h/x", "rclone:[REDACTED]"),
+        ("rclone:remote:s3:http://u:p@minio:9000/b", "rclone:[REDACTED]"),
+        ("rclone:remote:path/to/repo", "rclone:remote:path/to/repo"),
         # "://" behind a prefix that is not on the allowlist is ambiguous
         ("foo:bar=1,x://y", "foo:[REDACTED]"),
         ("foo:x://u:p@h/", "foo:[REDACTED]"),
@@ -249,7 +254,7 @@ def test_env_keys_are_env_var_names_only():
 
 
 # ---------------------------------------------------------------------------
-# e9a4308c21e25b96: scrub_text removes URLs and credentials from operation text
+# scrub_text removes URLs and credentials from operation text
 # ---------------------------------------------------------------------------
 
 
@@ -281,6 +286,32 @@ def test_env_keys_are_env_var_names_only():
         ("credentials=SECRET", "credentials=[REDACTED]"),
         ("repo rest:https://u:SECRET@h:8000/r opened", "rest:https://h:8000/[REDACTED]"),
         ("rclone::webdav,url='https://h/',user=u,pass=SECRET:p", "rclone:[REDACTED]"),
+        # pass, pwd, sas and st_key as a whole part of the key
+        ("pass=SECRET", "pass=[REDACTED]"),
+        ("RCLONE_CONFIG_REMOTE_PASS=SECRET x=1", "x=1"),
+        ("requirepass=SECRET", "requirepass=[REDACTED]"),
+        ("MYSQL_PWD=SECRET", "MYSQL_PWD=[REDACTED]"),
+        ("ST_KEY=SECRET", "ST_KEY=[REDACTED]"),
+        ("AZURE_ACCOUNT_SAS=SECRET", "AZURE_ACCOUNT_SAS=[REDACTED]"),
+        # a credential-named flag with its value after whitespace
+        ("restic --token SECRET snapshots", "--token [REDACTED] snapshots"),
+        ("tool --password 'SECRET VALUE' -v", "--password [REDACTED] -v"),
+        ("tool --pass SECRET", "--pass [REDACTED]"),
+        # curl -u user:password
+        ("curl -u bob:SECRET https://h/x", "curl -u [REDACTED] https://h/"),
+        ("curl --user=bob:SECRET https://h/x", "--user=[REDACTED]"),
+        ("curl --user 'bob:SECRET' https://h/x", "--user [REDACTED]"),
+        # JSON-quoted Cookie and non-Bearer Authorization values
+        ('{"Cookie": "sid=SECRET", "id": 1}', '"id": 1'),
+        ('{"Authorization": "token SECRET", "id": 1}', '"id": 1'),
+        ("{'authorization': 'Token SECRET'}", "'authorization': [REDACTED]"),
+        # a backslash-escaped quote does not end a quoted value
+        ('password="ab\\"SECRET" x=1', "x=1"),
+        ("password='ab\\'SECRET' x=1", "x=1"),
+        # a quoted rclone parameter keeps its spaces inside the URI
+        ("rclone::s3,secret_access_key='a SECRET':bucket done", "rclone:[REDACTED] done"),
+        ('rclone::s3,secret_access_key="a SECRET":bucket', "rclone:[REDACTED]"),
+        ("rclone::s3,secret_access_key='SECRET unterminated", "rclone:[REDACTED]"),
     ],
 )
 def test_scrub_text_removes_the_secret(text, kept):
@@ -299,6 +330,8 @@ def test_scrub_text_removes_the_secret(text, kept):
         "repository opened (version 2, compression level auto)\n",
         "https://h\n",
         "token=, none set\n",
+        "passive=1 compass=2 bypass=3 passport=4\n",
+        "curl -u bob https://h\n",
         "",
     ],
 )
@@ -323,6 +356,14 @@ def test_scrub_text_keeps_line_structure():
         "token='" * 30_000,
         'k="' * 60_000,
         "x" * 31 + "://" * 50_000,
+        "--token " * 30_000,
+        "-u " * 60_000,
+        "-u a:" * 40_000,
+        'password="' + "\\" * 200_000,
+        "rclone:" + "'" * 200_000,
+        "rclone:" + "'a" * 100_000,
+        "rclone:'" + "a" * 200_000,
+        "x_pass=" * 30_000,
     ],
 )
 def test_scrub_text_is_linear_on_a_long_line(line):

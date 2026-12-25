@@ -148,8 +148,8 @@ def _strings(value: Any) -> list[str]:
 
 
 # The text before the first "://" that may open the URL branch of strip_userinfo. Anything
-# else holding "://" is redacted after its backend prefix (finding 9277d8cc78fbd27c:
-# a scheme is trusted from this list, never because text looks like one). From restic's
+# else holding "://" is redacted after its backend prefix (a scheme is trusted from this
+# list, never because text looks like one). From restic's
 # "Preparing a new repository" docs: plain http(s) and sftp:// URLs, and the two backends
 # that take a URL, rest:http(s):// and s3:http(s)://. swift:, b2:, azure: and gs: name a
 # container or bucket, never a URL, so they are not listed.
@@ -172,8 +172,8 @@ def strip_userinfo(uri: str) -> str:
 
     - ``rclone:``: an inline rclone connection string carries credentials
       (``rclone::s3,access_key_id=…,secret_access_key=…:bucket``), and a parameter may
-      itself be a URL (``endpoint='https://…'``). Any ``=`` means ``rclone:[REDACTED]``.
-      ``rclone:remote:path`` has none and is returned unchanged.
+      itself be a URL (``endpoint='https://…'``). Any ``=``, ``@`` or ``://`` means
+      ``rclone:[REDACTED]``. ``rclone:remote:path`` has none and is returned unchanged.
     - A URI holding ``://`` takes the URL branch only when the text before the first
       ``://`` is on the allowlist: ``http``, ``https``, ``sftp``, or ``rest:`` / ``s3:``
       followed by ``http`` or ``https``. Any other URI with ``://`` is ambiguous, and
@@ -200,7 +200,7 @@ def strip_userinfo(uri: str) -> str:
     head, sep, _ = uri.partition(":")
     redacted = f"{head}:{REDACTED}" if sep and head and "/" not in head else REDACTED
     if redacted != REDACTED and head == "rclone":
-        return redacted if "=" in uri else uri
+        return redacted if any(c in uri for c in ("=", "@", "://")) else uri
     if "://" not in uri:
         return redacted if "=" in uri else uri
     prefix, rest = uri.split("://", 1)
@@ -219,13 +219,13 @@ def strip_userinfo(uri: str) -> str:
     return prefix + rest
 
 
-# scrub_text patterns (finding e9a4308c21e25b96). Every pattern is linear in its input:
-# every repeat is bounded or possessive, so a 100 kB log line cannot backtrack (ReDoS). None
-# is anchored on the character before it, since text glued in front (an ANSI colour code
-# ending in a letter, a long word) would then hide the secret behind it. The one lookbehind,
-# in _KEY_VALUE, only marks where a key run starts, and the key is searched for a credential
-# word anywhere in it, so a glued prefix lengthens the key without hiding the word. No
-# character class admits a newline, so nothing matches across lines.
+# scrub_text patterns. Every pattern is linear in its input: every repeat is bounded or
+# possessive, so a 100 kB log line cannot backtrack (ReDoS). None is anchored on the
+# character before it, since text glued in front (an ANSI colour code ending in a letter, a
+# long word) would then hide the secret behind it. The lookbehinds in _KEY_VALUE and _FLAG
+# only mark where a key run starts, and the key is searched for a credential word anywhere in
+# it, so a glued prefix lengthens the key without hiding the word. No character class admits
+# a newline, so nothing matches across lines.
 _STOP = "\\s\"'<>`"
 # A URL of any scheme: http(s), and the Shoutrrr-style URLs hooks use (discord://,
 # telegram://, gotify://, generic+https://). Only http(s) keeps its host: in several Shoutrrr
@@ -233,8 +233,11 @@ _STOP = "\\s\"'<>`"
 _URL = re.compile(rf"([A-Za-z][A-Za-z0-9+.\-]{{0,31}}+)://([^{_STOP}]*+)")
 _HOST = re.compile(r"[A-Za-z0-9.\-_:\[\]%]*")
 # restic repo URIs, run through strip_userinfo. An rclone connection string runs to the next
-# whitespace, since its values may be quoted ('https://…').
-_RESTIC_URI = re.compile(rf"(?:rclone:\S++|(?:rest|s3):[^{_STOP}]++)")
+# whitespace outside quotes, since its values may be quoted ('https://…', 'a b'). An
+# unterminated quote is taken as an ordinary character, so the match still runs on.
+_RESTIC_URI = re.compile(
+    rf"(?:rclone:(?:'[^'\r\n]*+'|\"[^\"\r\n]*+\"|\S)++|(?:rest|s3):[^{_STOP}]++)"
+)
 _AUTH_HEADER = re.compile(
     r"(?i)((?:proxy-)?authorization|(?:set-)?cookie)([\"']?[ \t]*+[:=][ \t]*+)[^\r\n\"']++"
 )
@@ -242,12 +245,22 @@ _BEARER = re.compile(r"(?i)(bearer|basic)([ \t]++)[A-Za-z0-9._~+/=\-]++")
 # A key and its separator. Only a credential-named key consumes its value, so a pair nested
 # in another pair's value (--header='X-Token: …') is still found.
 _KEY_VALUE = re.compile(r"(?<![A-Za-z0-9_.\-])([A-Za-z0-9_.\-]++)([\"']?[ \t]*+[:=][ \t]*+)")
-# A quoted value runs to its closing quote, or to the end of the line if there is none.
-_VALUE = re.compile(rf"\"[^\"\r\n]*+\"?|'[^'\r\n]*+'?|[^{_STOP}&,;]++")
+# A command-line flag and the whitespace before its value (--token <v>, --password <v>).
+_FLAG = re.compile(r"(?<![A-Za-z0-9_.\-])(--?[A-Za-z][A-Za-z0-9_.\-]*+)([ \t]++)")
+# curl's -u/--user user:password, with either separator.
+_USER_FLAG = re.compile(r"(?<![A-Za-z0-9_.\-])(-u|--user)([ \t]++|=)")
+# A quoted value runs to its closing quote, past backslash-escaped quotes, or to the end of
+# the line if there is none.
+_VALUE = re.compile(rf"\"(?:[^\"\\\r\n]|\\.)*+\"?|'(?:[^'\\\r\n]|\\.)*+'?|[^{_STOP}&,;]++")
 # Key names whose value is a credential. account/private key and credential cover restic's
-# own B2_ACCOUNT_KEY, AZURE_ACCOUNT_KEY and GOOGLE_APPLICATION_CREDENTIALS.
+# own B2_ACCOUNT_KEY, AZURE_ACCOUNT_KEY and GOOGLE_APPLICATION_CREDENTIALS; sas and st_key
+# its AZURE_ACCOUNT_SAS and swift ST_KEY. pass, pwd, sas and st_key count only as a whole
+# part of the key (between _, - or . or at either end), so RCLONE_CONFIG_X_PASS, MYSQL_PWD
+# and --pass match and passive or compass do not.
 _SECRET_KEY = re.compile(
-    r"(?i)token|secret|passw|credential|(?:api|access|account|private)[_-]?key"
+    r"(?i)token|secret|passw|credential|authorization|cookie|requirepass"
+    r"|(?:api|access|account|private)[_-]?key"
+    r"|(?:^|[_.\-])(?:pass|pwd|sas|st[_-]?key)(?:$|[_.\-])"
 )
 
 
@@ -263,14 +276,20 @@ def _scrub_url(m: re.Match) -> str:
     return f"{scheme}://{host}/{REDACTED}"
 
 
-def _scrub_key_values(line: str) -> str:
+def _scrub_pairs(line: str, pattern: re.Pattern, key_ok, value_ok=None) -> str:
+    """Redact the value after each ``pattern`` match whose key passes ``key_ok``.
+
+    ``value_ok``, when given, must pass too. The key is checked before the value is matched:
+    an unquoted value runs to the next stop character, so matching it after every key of a
+    line like ``a:a:a:…`` would be quadratic.
+    """
     out: list[str] = []
     pos = 0
-    for m in _KEY_VALUE.finditer(line):
-        if m.start() < pos or not _SECRET_KEY.search(m.group(1)):
+    for m in pattern.finditer(line):
+        if m.start() < pos or not key_ok(m.group(1)):
             continue
         value = _VALUE.match(line, m.end())
-        if value is None:
+        if value is None or (value_ok is not None and not value_ok(value.group(0))):
             continue
         out += [line[pos : m.end()], REDACTED]
         pos = value.end()
@@ -278,12 +297,19 @@ def _scrub_key_values(line: str) -> str:
     return "".join(out)
 
 
+def _secret_key(key: str) -> bool:
+    return _SECRET_KEY.search(key) is not None
+
+
 def _scrub_line(line: str) -> str:
     line = _RESTIC_URI.sub(lambda m: strip_userinfo(m.group(0)), line)
     line = _URL.sub(_scrub_url, line)
     line = _AUTH_HEADER.sub(lambda m: m.group(1) + m.group(2) + REDACTED, line)
     line = _BEARER.sub(lambda m: m.group(1) + m.group(2) + REDACTED, line)
-    return _scrub_key_values(line)
+    line = _scrub_pairs(line, _KEY_VALUE, _secret_key)
+    line = _scrub_pairs(line, _FLAG, _secret_key)
+    # curl -u user:password: only a value holding ":" is a password.
+    return _scrub_pairs(line, _USER_FLAG, lambda _key: True, lambda value: ":" in value)
 
 
 def scrub_text(text: str) -> str:
@@ -298,14 +324,21 @@ def scrub_text(text: str) -> str:
       ``/api/webhooks/<id>/<token>``, Telegram ``/bot<token>/…``). A URL of any other scheme
       (the Shoutrrr forms, whose host slot can be the token), a URL with an ``@`` anywhere,
       or one whose host is not a plain host becomes ``scheme://[REDACTED]``;
-    - restic ``rest:``, ``s3:`` and ``rclone:`` repo URIs go through ``strip_userinfo``;
-    - ``Authorization:`` and ``Cookie:``/``Set-Cookie:`` values, ``Bearer``/``Basic``
-      credentials, and the value of any
-      ``key=value`` or ``key: value`` pair whose key contains ``token``, ``secret``,
-      ``passw``, ``credential``, or ``api``/``access``/``account``/``private`` + ``key``
-      (``_`` or ``-`` allowed between) become ``[REDACTED]``. A redacted value ends at
-      whitespace, a quote, ``&``, ``,`` or ``;`` (a quoted value at its closing quote), so a
-      value containing one of those keeps the part after it.
+    - restic ``rest:``, ``s3:`` and ``rclone:`` repo URIs go through ``strip_userinfo``. An
+      ``rclone:`` URI runs to the next whitespace outside quotes;
+    - ``Authorization`` and ``Cookie``/``Set-Cookie`` values (as a header or a quoted JSON
+      field), ``Bearer``/``Basic`` credentials, and the value of any ``key=value`` or
+      ``key: value`` pair, or ``--flag value`` flag, whose key contains ``token``,
+      ``secret``, ``passw``, ``credential``, ``authorization``, ``cookie``, ``requirepass``,
+      or ``api``/``access``/``account``/``private`` + ``key`` (``_`` or ``-`` allowed
+      between), or has ``pass``, ``pwd``, ``sas`` or ``st_key`` as a whole part, become
+      ``[REDACTED]``. So does the value after ``-u``/``--user`` when it holds a ``:``
+      (``curl -u user:password``).
+
+    An unquoted value ends at whitespace, ``"``, ``'``, ``<``, ``>``, a backtick, ``&``,
+    ``,`` or ``;``, so a value containing one of those keeps the part after it. A quoted
+    value ends at its closing quote (a backslash-escaped quote does not close it), or at the
+    end of the line.
 
     This is defence in depth, not a guarantee: a secret in a shape it does not know passes
     through. The control that holds by construction is not putting a secret in a hook.
