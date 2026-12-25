@@ -18,6 +18,7 @@ Tool registration is gated by safety flags from backrest_mcp.safety:
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import os
 import pathlib
@@ -635,8 +636,8 @@ async def get_logs(ref: str, max_bytes: int = 100_000) -> dict:
 
     Args:
         ref: The operation's log reference — the "log:" value surfaced by get_operations.
-        max_bytes: Cap on returned text size; when the log is larger, the tail is kept
-                   (errors are usually at the end). Default 100000.
+        max_bytes: Cap on returned text size, at least 1; when the log is larger, the tail
+                   is kept (errors are usually at the end). Default 100000.
 
     Returns the decoded log text, scrubbed before truncation: http(s) URLs keep only scheme
     and host, other URLs only the scheme, and credentials (tokens, passwords, Authorization
@@ -646,6 +647,8 @@ async def get_logs(ref: str, max_bytes: int = 100_000) -> dict:
     """
     try:
         validate_backrest_id("ref", ref)
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be at least 1")
     except ValueError as e:
         return _tool_error("get_logs", e)
     client = get_client()
@@ -657,10 +660,16 @@ async def get_logs(ref: str, max_bytes: int = 100_000) -> dict:
             {"tool": "get_logs"},
             {"duration_ms": (time.perf_counter() - t0) * 1000, "bytes": len(raw)},
         )
-        # Scrub before the cut, so a secret straddling it is never half-kept.
-        text = scrub_text(raw.decode("utf-8", "replace"))
+        # Scrub only the lines the tail can come from, from the start of the line the cut
+        # falls in, so a secret straddling the cut is never half-kept. Then cut. Scrubbing a
+        # body of up to the stream cap takes seconds, so it runs off the event loop.
+        text = raw.decode("utf-8", "replace")
         truncated = len(text) > max_bytes
         if truncated:
+            text = text[text.rfind("\n", 0, len(text) - max_bytes) + 1 :]
+        text = await asyncio.to_thread(scrub_text, text)
+        if len(text) > max_bytes:
+            truncated = True
             text = text[-max_bytes:]
         return {
             "ref": ref,

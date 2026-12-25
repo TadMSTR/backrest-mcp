@@ -428,17 +428,73 @@ async def test_get_logs_decodes_stream(mcp_server):
     assert "line two" in text
 
 
-async def _get_logs(mcp_server, chunks, **args):
+async def _get_logs(mcp_server, chunks, ref="t-361bc3f1", **args):
     with respx.mock() as mock:
-        mock.post(f"{BASE_URL}/v1.Backrest/GetLogs").mock(
+        route = mock.post(f"{BASE_URL}/v1.Backrest/GetLogs").mock(
             return_value=httpx.Response(200, content=_connect_stream(chunks))
         )
-        result = await mcp_server.call_tool("get_logs", {"ref": "t-361bc3f1", **args})
+        result = await mcp_server.call_tool("get_logs", {"ref": ref, **args})
+    # The Connect envelope is a 5-byte header, then the JSON message.
+    assert json.loads(route.calls[0].request.content[5:]) == {"ref": ref}
     return json.loads(result.content[0].text)
 
 
+async def test_get_logs_requests_the_callers_ref(mcp_server):
+    data = await _get_logs(mcp_server, ["x\n"], ref="t-0a1b2c3d")
+    assert data["ref"] == "t-0a1b2c3d"
+
+
+async def test_get_logs_keeps_the_tail(mcp_server):
+    data = await _get_logs(mcp_server, ["first line\n", "second\n", "last\n"], max_bytes=10)
+    assert data["truncated"] is True
+    assert data["log"] == "cond\nlast\n"
+    assert len(data["log"]) == 10
+
+
+async def test_get_logs_under_the_cap_is_whole(mcp_server):
+    data = await _get_logs(mcp_server, ["a\n", "b\n"], max_bytes=4)
+    assert data["truncated"] is False
+    assert data["log"] == "a\nb\n"
+
+
+@pytest.mark.parametrize("max_bytes", [0, -1, -100])
+async def test_get_logs_rejects_a_max_bytes_below_one(mcp_server, max_bytes):
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(f"{BASE_URL}/v1.Backrest/GetLogs").mock(
+            return_value=httpx.Response(200, content=_connect_stream(["log\n"]))
+        )
+        result = await mcp_server.call_tool(
+            "get_logs", {"ref": "t-361bc3f1", "max_bytes": max_bytes}
+        )
+    assert route.call_count == 0
+    assert "error" in json.loads(result.content[0].text)
+
+
+async def test_get_logs_scrubs_only_the_tail_off_the_event_loop(mcp_server, monkeypatch):
+    """A large log: only the lines the tail comes from are scrubbed, in a worker thread."""
+    import threading
+
+    from backrest_mcp import server
+
+    seen: list[tuple[int, int]] = []
+    real = server.scrub_text
+
+    def spy(text):
+        seen.append((len(text), threading.get_ident()))
+        return real(text)
+
+    monkeypatch.setattr(server, "scrub_text", spy)
+    lines = [f"file {i}\n" for i in range(200_000)]
+    data = await _get_logs(mcp_server, ["".join(lines)], max_bytes=1000)
+    assert data["truncated"] is True
+    assert data["log"] == "".join(lines)[-1000:]
+    [(length, thread)] = seen
+    assert 1000 <= length <= 1000 + max(map(len, lines))
+    assert thread != threading.get_ident()
+
+
 async def test_get_logs_scrubs_a_failed_webhook_url(mcp_server):
-    """e9a4308c21e25b96: a hook's Go url.Error carries the webhook token in its path."""
+    """A failed webhook hook's Go url.Error carries the webhook token in its path."""
     line = 'Post "https://discord.com/api/webhooks/123/SECRETTOKEN": dial tcp: i/o timeout\n'
     data = await _get_logs(mcp_server, ["hook failed\n", line])
     assert (
@@ -461,6 +517,7 @@ async def test_get_logs_scrubs_before_truncating(mcp_server):
     line = f"{'.' * 500}\nPost https://discord.com/api/webhooks/123/{planted}/x: dial tcp\n"
     data = await _get_logs(mcp_server, [line], max_bytes=len(tail))
     assert data["truncated"] is True
+    assert data["log"] == "Post https://discord.com/[REDACTED] dial tcp\n"[-len(tail) :]
     windows = {planted[i : i + 4] for i in range(len(planted) - 3)}
     assert not any(w in data["log"] for w in windows), data["log"]
 
