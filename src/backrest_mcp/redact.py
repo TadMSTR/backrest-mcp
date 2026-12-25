@@ -18,6 +18,7 @@ Field names follow Backrest v1.13.0 ``proto/v1/config.proto``.
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
 _TOP_LEVEL_KEYS = ("modno", "version", "instance")
@@ -146,41 +147,65 @@ def _strings(value: Any) -> list[str]:
     return [v for v in value if isinstance(v, str)]
 
 
+# The text before the first "://" that may open the URL branch of strip_userinfo. Anything
+# else holding "://" is redacted after its backend prefix (finding 9277d8cc78fbd27c:
+# a scheme is trusted from this list, never because text looks like one). From restic's
+# "Preparing a new repository" docs: plain http(s) and sftp:// URLs, and the two backends
+# that take a URL, rest:http(s):// and s3:http(s)://. swift:, b2:, azure: and gs: name a
+# container or bucket, never a URL, so they are not listed.
+URL_SCHEMES = frozenset({"http", "https", "sftp"})
+URL_BACKENDS = frozenset({"rest", "s3"})
+
+
+def _is_url_prefix(before: str) -> bool:
+    if before in URL_SCHEMES:
+        return True
+    backend, sep, scheme = before.partition(":")
+    return bool(sep) and backend in URL_BACKENDS and scheme in ("http", "https")
+
+
 def strip_userinfo(uri: str) -> str:
-    """Remove ``user[:pass]@`` from a URL-shaped repo URI.
+    """Remove ``user[:pass]@`` from a URL-shaped repo URI, and redact anything unclear.
 
-    Handles plain URLs (``https://u:p@h/``) and restic's ``backend:scheme://`` forms
-    (``rest:https://u:p@h/repo``, ``s3:https://u:p@h/bucket``) by string handling, since
-    ``urllib.parse.urlsplit`` does not parse ``rest:https://…`` as a URL.
+    The branch is decided by the backend prefix (the text before the first ``:``, with no
+    ``/`` in it), never by where ``://`` happens to appear:
 
-    Userinfo is decided on everything after ``://``, before anything else is cut. If that
-    text holds an ``@``, the part before the last ``@`` must be a clean userinfo, with no
-    ``/``, ``?`` or ``#``. Then it is dropped. Otherwise the boundary is ambiguous: for
-    example a password with an unencoded ``/``, ``?`` or ``#``, or an ``@`` in the path. In
-    that case everything after ``://`` is replaced with ``[REDACTED]``. This over-redacts a
-    URI with ``@`` in its path rather than risk returning part of a password.
+    - ``rclone:``: an inline rclone connection string carries credentials
+      (``rclone::s3,access_key_id=…,secret_access_key=…:bucket``), and a parameter may
+      itself be a URL (``endpoint='https://…'``). Any ``=`` means ``rclone:[REDACTED]``.
+      ``rclone:remote:path`` has none and is returned unchanged.
+    - A URI holding ``://`` takes the URL branch only when the text before the first
+      ``://`` is on the allowlist: ``http``, ``https``, ``sftp``, or ``rest:`` / ``s3:``
+      followed by ``http`` or ``https``. Any other URI with ``://`` is ambiguous, and
+      everything after its backend prefix is replaced with ``[REDACTED]``.
+    - A URI without ``://`` that contains ``=`` is redacted after its backend prefix.
+      Other URIs without ``://`` are returned unchanged: local paths (``/mnt/…``) and
+      restic's short ``sftp:user@host:/path`` form. In that form ``user`` is an SSH login
+      name, not a secret. SFTP cannot carry a password in the URI.
 
-    After userinfo is removed, a query string or fragment is replaced with ``?[REDACTED]``,
+    The URL branch works by string handling, since ``urllib.parse.urlsplit`` does not parse
+    ``rest:https://…`` as a URL. Userinfo is decided on everything after ``://``, before
+    anything else is cut. If that text holds an ``@``, the part before the last ``@`` must
+    be a clean userinfo, with no ``/``, ``?`` or ``#``. Then it is dropped. Otherwise the
+    boundary is ambiguous: for example a password with an unencoded ``/``, ``?`` or ``#``,
+    or an ``@`` in the path. In that case everything after ``://`` is replaced with
+    ``[REDACTED]``. This over-redacts a URI with ``@`` in its path rather than risk returning
+    part of a password. A query string or fragment is then replaced with ``?[REDACTED]``,
     since tokens are sometimes passed there.
 
-    A URI without ``://`` that contains ``=`` is redacted after its backend prefix. This
-    catches restic's ``rclone:`` backend with an inline rclone connection string
-    (``rclone::s3,access_key_id=…,secret_access_key=…:bucket``), which carries credentials
-    and has no ``://``.
-
-    Other URIs without ``://`` are returned unchanged: local paths (``/mnt/…``) and restic's
-    short ``sftp:user@host:/path`` form. In the short sftp form, ``user`` is an SSH login
-    name, not a secret. SFTP cannot carry a password in the URI; authentication is by SSH
-    key or agent.
+    Without a clean backend prefix, a redacted URI becomes ``[REDACTED]`` whole.
     """
     if not uri:
         return uri
+    head, sep, _ = uri.partition(":")
+    redacted = f"{head}:{REDACTED}" if sep and head and "/" not in head else REDACTED
+    if redacted != REDACTED and head == "rclone":
+        return redacted if "=" in uri else uri
     if "://" not in uri:
-        if "=" not in uri:
-            return uri
-        head, sep, _ = uri.partition(":")
-        return f"{head}:{REDACTED}" if sep and head and "/" not in head else REDACTED
+        return redacted if "=" in uri else uri
     prefix, rest = uri.split("://", 1)
+    if not _is_url_prefix(prefix):
+        return redacted
     prefix += "://"
     # Decide userinfo on the whole remainder first: cutting at "?" or "#" before looking for
     # "@" would cut a password that contains one and return its prefix (audit F-01).
@@ -192,6 +217,95 @@ def strip_userinfo(uri: str) -> str:
         if mark in rest:
             rest = rest.split(mark, 1)[0] + "?" + REDACTED
     return prefix + rest
+
+
+# scrub_text patterns (finding e9a4308c21e25b96). Every pattern is linear in its input:
+# every repeat is bounded or possessive, so a 100 kB log line cannot backtrack (ReDoS). None
+# is anchored on the character before it, since text glued in front (an ANSI colour code
+# ending in a letter, a long word) would then hide the secret behind it. The one lookbehind,
+# in _KEY_VALUE, only marks where a key run starts, and the key is searched for a credential
+# word anywhere in it, so a glued prefix lengthens the key without hiding the word. No
+# character class admits a newline, so nothing matches across lines.
+_STOP = "\\s\"'<>`"
+# A URL of any scheme: http(s), and the Shoutrrr-style URLs hooks use (discord://,
+# telegram://, gotify://, generic+https://).
+_URL = re.compile(rf"([A-Za-z][A-Za-z0-9+.\-]{{0,31}}+)://([^{_STOP}]*+)")
+_HOST = re.compile(r"[A-Za-z0-9.\-_:\[\]%]*")
+# restic repo URIs, run through strip_userinfo. An rclone connection string runs to the next
+# whitespace, since its values may be quoted ('https://…').
+_RESTIC_URI = re.compile(rf"(?:rclone:\S++|(?:rest|s3):[^{_STOP}]++)")
+_AUTH_HEADER = re.compile(r"(?i)((?:proxy-)?authorization[\"']?[ \t]*+[:=][ \t]*+)[^\r\n\"']++")
+_BEARER = re.compile(r"(?i)(bearer|basic)([ \t]++)[A-Za-z0-9._~+/=\-]++")
+# A key and its separator. Only a credential-named key consumes its value, so a pair nested
+# in another pair's value (--header='X-Token: …') is still found.
+_KEY_VALUE = re.compile(r"(?<![A-Za-z0-9_.\-])([A-Za-z0-9_.\-]++)([\"']?[ \t]*+[:=][ \t]*+)")
+# A quoted value runs to its closing quote, or to the end of the line if there is none.
+_VALUE = re.compile(rf"\"[^\"\r\n]*+\"?|'[^'\r\n]*+'?|[^{_STOP}&,;]++")
+# Key names whose value is a credential. account/private key and credential cover restic's
+# own B2_ACCOUNT_KEY, AZURE_ACCOUNT_KEY and GOOGLE_APPLICATION_CREDENTIALS.
+_SECRET_KEY = re.compile(
+    r"(?i)token|secret|passw|credential|(?:api|access|account|private)[_-]?key"
+)
+
+
+def _scrub_url(m: re.Match) -> str:
+    scheme, rest = m.group(1), m.group(2)
+    if "@" in rest:
+        return f"{scheme}://{REDACTED}"
+    host = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if not _HOST.fullmatch(host):
+        return f"{scheme}://{REDACTED}"
+    if host == rest:
+        return m.group(0)
+    return f"{scheme}://{host}/{REDACTED}"
+
+
+def _scrub_key_values(line: str) -> str:
+    out: list[str] = []
+    pos = 0
+    for m in _KEY_VALUE.finditer(line):
+        if m.start() < pos or not _SECRET_KEY.search(m.group(1)):
+            continue
+        value = _VALUE.match(line, m.end())
+        if value is None:
+            continue
+        out += [line[pos : m.end()], REDACTED]
+        pos = value.end()
+    out.append(line[pos:])
+    return "".join(out)
+
+
+def _scrub_line(line: str) -> str:
+    line = _RESTIC_URI.sub(lambda m: strip_userinfo(m.group(0)), line)
+    line = _URL.sub(_scrub_url, line)
+    line = _AUTH_HEADER.sub(lambda m: m.group(1) + REDACTED, line)
+    line = _BEARER.sub(lambda m: m.group(1) + m.group(2) + REDACTED, line)
+    return _scrub_key_values(line)
+
+
+def scrub_text(text: str) -> str:
+    """Best-effort removal of credentials from Backrest operation text (logs, messages).
+
+    Backrest's operation logs and ``displayMessage`` carry what ``project_hook`` keeps out
+    of ``get_config``. A command hook logs the script it ran, and a failed webhook hook
+    reports a Go ``url.Error`` holding the full request URL, token included. Line by line:
+
+    - every ``scheme://…`` URL becomes ``scheme://host[:port]/[REDACTED]``. The path, query,
+      fragment and userinfo are dropped, since webhook tokens sit in the path (Discord
+      ``/api/webhooks/<id>/<token>``, Telegram ``/bot<token>/…``). A URL with an ``@``
+      anywhere, or a host that is not a plain host, becomes ``scheme://[REDACTED]``;
+    - restic ``rest:``, ``s3:`` and ``rclone:`` repo URIs go through ``strip_userinfo``;
+    - ``Authorization:`` values, ``Bearer``/``Basic`` credentials, and the value of any
+      ``key=value`` or ``key: value`` pair whose key contains ``token``, ``secret``,
+      ``passw``, ``credential``, or ``api``/``access``/``account``/``private`` + ``key``
+      (``_`` or ``-`` allowed between) become ``[REDACTED]``. A redacted value ends at
+      whitespace, a quote, ``&``, ``,`` or ``;`` (a quoted value at its closing quote), so a
+      value containing one of those keeps the part after it.
+
+    This is defence in depth, not a guarantee: a secret in a shape it does not know passes
+    through. The control that holds by construction is not putting a secret in a hook.
+    """
+    return "".join(_scrub_line(line) for line in text.splitlines(keepends=True))
 
 
 def project_hook(hook: dict) -> dict:
@@ -208,6 +322,24 @@ def project_hook(hook: dict) -> dict:
     return out
 
 
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _env_name(entry: str) -> str | None:
+    """The variable name of a ``NAME=value`` env entry, or None to drop the entry.
+
+    Names only. An entry with no ``=`` has no name to show and may be a bare value. A name
+    that is not an env var name (``^[A-Za-z_][A-Za-z0-9_]*$``) is dropped, and so is an
+    entry whose value is empty or all ``=``: that is how a bare base64 value with ``=``
+    padding splits (``dGVzdA==`` would show ``dGVzdA``). An empty ``NAME=`` is
+    dropped with it, an accepted over-redaction.
+    """
+    name, sep, value = entry.partition("=")
+    if not sep or not _ENV_NAME.fullmatch(name) or not value.strip("="):
+        return None
+    return name
+
+
 def project_repo(repo: dict) -> dict:
     """Project one repo. Never returns ``password``, ``env`` values or ``flags``."""
     out = _pick(repo, _REPO_KEYS)
@@ -215,8 +347,7 @@ def project_repo(repo: dict) -> dict:
     uri = repo.get("uri")
     if isinstance(uri, str):
         out["uri"] = strip_userinfo(uri)
-    # Names only. An entry with no "=" has no name to show, and may be a bare value.
-    out["envKeys"] = [e.split("=", 1)[0] for e in _strings(repo.get("env")) if "=" in e]
+    out["envKeys"] = [n for n in map(_env_name, _strings(repo.get("env"))) if n is not None]
     out["hasPassword"] = bool(repo.get("password"))
     out["flagCount"] = len(_strings(repo.get("flags")))
     out["hooks"] = [project_hook(h) for h in _dicts(repo.get("hooks"))]

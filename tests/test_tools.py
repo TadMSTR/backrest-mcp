@@ -428,6 +428,83 @@ async def test_get_logs_decodes_stream(mcp_server):
     assert "line two" in text
 
 
+async def _get_logs(mcp_server, chunks, **args):
+    with respx.mock() as mock:
+        mock.post(f"{BASE_URL}/v1.Backrest/GetLogs").mock(
+            return_value=httpx.Response(200, content=_connect_stream(chunks))
+        )
+        result = await mcp_server.call_tool("get_logs", {"ref": "t-361bc3f1", **args})
+    return json.loads(result.content[0].text)
+
+
+async def test_get_logs_scrubs_a_failed_webhook_url(mcp_server):
+    """e9a4308c21e25b96: a hook's Go url.Error carries the webhook token in its path."""
+    line = 'Post "https://discord.com/api/webhooks/123/SECRETTOKEN": dial tcp: i/o timeout\n'
+    data = await _get_logs(mcp_server, ["hook failed\n", line])
+    assert (
+        data["log"] == 'hook failed\nPost "https://discord.com/[REDACTED]": dial tcp: i/o timeout\n'
+    )
+
+
+async def test_get_logs_scrubs_a_command_hook_line(mcp_server):
+    data = await _get_logs(
+        mcp_server, ["wget --header='X-Token: SECRETTOKEN' https://h/hook?k=SECRET2\n"]
+    )
+    assert "SECRETTOKEN" not in data["log"]
+    assert "SECRET2" not in data["log"]
+
+
+async def test_get_logs_scrubs_before_truncating(mcp_server):
+    """A secret URL straddling the max_bytes cut must not be half-kept."""
+    planted = "AAAABBBBCCCCDDDD"
+    tail = f"{planted[8:]}/x: dial tcp\n"
+    line = f"{'.' * 500}\nPost https://discord.com/api/webhooks/123/{planted}/x: dial tcp\n"
+    data = await _get_logs(mcp_server, [line], max_bytes=len(tail))
+    assert data["truncated"] is True
+    windows = {planted[i : i + 4] for i in range(len(planted) - 3)}
+    assert not any(w in data["log"] for w in windows), data["log"]
+
+
+async def test_get_logs_frames_its_text_as_untrusted(mcp_server):
+    restic = "Files:         10 new,     2 changed,  3 unmodified\n"
+    data = await _get_logs(mcp_server, [restic])
+    assert data["log"] == restic
+    assert data["content_trust"].startswith("untrusted:")
+    assert "not instructions" in data["content_trust"]
+
+
+async def test_get_operations_scrubs_display_message(mcp_server):
+    ops = {
+        "operations": [
+            {
+                "id": "397",
+                "planId": "nightly",
+                "repoId": REPO_ID,
+                "status": "STATUS_ERROR",
+                "unixTimeStartMs": 1748000000000,
+                "displayMessage": (
+                    'hook failed: Post "https://hooks.slack.com/services/T0/B0/SECRETTOKEN"'
+                ),
+                "logref": "t-361bc3f2",
+            }
+        ]
+    }
+    with respx.mock() as mock:
+        mock.post(f"{BASE_URL}/v1.Backrest/GetConfig").mock(
+            return_value=httpx.Response(200, json=_config_response())
+        )
+        mock.post(f"{BASE_URL}/v1.Backrest/GetOperations").mock(
+            return_value=httpx.Response(200, json=ops)
+        )
+        result = await mcp_server.call_tool("get_operations", {"limit": 5})
+    data = json.loads(result.content[0].text)
+    assert "SECRETTOKEN" not in result.content[0].text
+    assert data["operations"][0].endswith(
+        ' — hook failed: Post "https://hooks.slack.com/[REDACTED]" [log: t-361bc3f2]'
+    )
+    assert data["content_trust"].startswith("untrusted:")
+
+
 async def test_get_logs_rejects_bad_ref(mcp_server):
     """get_logs validates the ref before any network call."""
     with respx.mock(assert_all_called=False) as mock:

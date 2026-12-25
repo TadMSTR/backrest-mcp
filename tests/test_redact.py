@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from backrest_mcp.redact import (
@@ -11,6 +13,7 @@ from backrest_mcp.redact import (
     project_hook,
     project_plan,
     project_repo,
+    scrub_text,
     strip_userinfo,
     unknown_policy_keys,
 )
@@ -194,3 +197,159 @@ def test_unknown_policy_keys_reports_names_not_values():
     assert "LEAKCANARY" not in repr(found)
     assert unknown_policy_keys(None) == []
     assert unknown_policy_keys({"repos": [{"prunePolicy": {"maxUnusedPercent": 1}}]}) == []
+
+
+# ---------------------------------------------------------------------------
+# 9277d8cc78fbd27c: the URL branch comes from an allowlist, not from where "://" appears
+# ---------------------------------------------------------------------------
+
+_MINIO = (
+    "rclone::s3,provider=Minio,access_key_id=AKID,secret_access_key=SK,"
+    "endpoint='https://minio.lan:9000':bucket"
+)
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        (_MINIO, "rclone:[REDACTED]"),
+        ("rclone::webdav,url='https://h/',user=u,pass=P:p", "rclone:[REDACTED]"),
+        ("rclone::s3,endpoint=https://h,secret_access_key=K:bucket", "rclone:[REDACTED]"),
+        # "://" behind a prefix that is not on the allowlist is ambiguous
+        ("foo:bar=1,x://y", "foo:[REDACTED]"),
+        ("foo:x://u:p@h/", "foo:[REDACTED]"),
+        ("ftp://u:p@h/", "ftp:[REDACTED]"),
+        ("rest:ftp://u:p@h/", "rest:[REDACTED]"),
+        ("/odd/path://x", "[REDACTED]"),
+        # restic's URL forms stay on the URL branch
+        ("sftp://user@[::1]:2222//srv/restic-repo", "sftp://[::1]:2222//srv/restic-repo"),
+        ("s3:http://u:p@minio:9000/b", "s3:http://minio:9000/b"),
+        ("http://h/r", "http://h/r"),
+    ],
+)
+def test_strip_userinfo_branch_comes_from_the_allowlist(uri, expected):
+    out = strip_userinfo(uri)
+    assert out == expected
+    for secret in ("AKID", "SK", "P:p", "=K", "u:p"):
+        assert secret not in out
+
+
+def test_project_config_redacts_an_rclone_uri_with_a_url_parameter():
+    uri = _MINIO.replace("AKID", "LEAKCANARY-akid").replace("=SK", "=LEAKCANARY-sk")
+    out = project_config({"repos": [{"id": "r", "uri": uri}]})
+    assert "LEAKCANARY" not in repr(out)
+    assert out["repos"][0]["uri"] == "rclone:[REDACTED]"
+
+
+def test_env_keys_are_env_var_names_only():
+    """A bare base64 value with '=' padding must not show as its own prefix."""
+    out = project_repo({"id": "r", "env": ["AWS_KEY=v", "dGVzdA==", "B=1", "a-b=1", "C="]})
+    assert out["envKeys"] == ["AWS_KEY", "B"]
+    assert "dGVzdA" not in repr(out)
+
+
+# ---------------------------------------------------------------------------
+# e9a4308c21e25b96: scrub_text removes URLs and credentials from operation text
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ('Post "https://discord.com/api/webhooks/123/SECRET": dial tcp', "https://discord.com/"),
+        ("curl -H 'X-Token: SECRET' https://h/hook?k=SECRET", "X-Token: [REDACTED]"),
+        ("https://api.telegram.org/botSECRET/sendMessage", "https://api.telegram.org/"),
+        ("https://hooks.slack.com/services/T/B/SECRET", "https://hooks.slack.com/"),
+        ("telegram://SECRET@telegram?chats=1", "telegram://[REDACTED]"),
+        ("gotify://gotify.lan/SECRET", "gotify://gotify.lan/[REDACTED]"),
+        ("https://u:SECRET@h/x", "https://[REDACTED]"),
+        ("https://u:SE/CRET@h/x", "https://[REDACTED]"),
+        ("https://h,SECRET/x", "https://[REDACTED]"),
+        ("https://h(SECRET)", "https://[REDACTED]"),
+        ("Authorization: Bearer SECRET", "Authorization: [REDACTED]"),
+        ("header bearer SECRET", "bearer [REDACTED]"),
+        ("password=SECRET user=bob", "user=bob"),
+        ('{"api_key": "SECRET", "id": 1}', '"id": 1'),
+        ("B2_ACCOUNT_KEY=x RESTIC_PASSWORD=SECRET", "RESTIC_PASSWORD=[REDACTED]"),
+        ("B2_ACCOUNT_KEY=SECRET", "B2_ACCOUNT_KEY=[REDACTED]"),
+        ("AZURE_ACCOUNT_KEY: SECRET", "AZURE_ACCOUNT_KEY: [REDACTED]"),
+        ("private-key=SECRET", "private-key=[REDACTED]"),
+        ("credentials=SECRET", "credentials=[REDACTED]"),
+        ("repo rest:https://u:SECRET@h:8000/r opened", "rest:https://h:8000/[REDACTED]"),
+        ("rclone::webdav,url='https://h/',user=u,pass=SECRET:p", "rclone:[REDACTED]"),
+    ],
+)
+def test_scrub_text_removes_the_secret(text, kept):
+    out = scrub_text(text)
+    assert "SECRET" not in out
+    assert kept in out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Files:         10 new,     2 changed,  3 unmodified\n",
+        "Added to the repository: 1.234 MiB (512.000 KiB stored)\n",
+        "snapshot 1a2b3c4d saved at 2026-12-25 12:30:45\n",
+        "/home/user/docs/token expired.txt\n",
+        "repository opened (version 2, compression level auto)\n",
+        "https://h\n",
+        "token=, none set\n",
+        "",
+    ],
+)
+def test_scrub_text_leaves_ordinary_restic_output_alone(line):
+    assert scrub_text(line) == line
+
+
+def test_scrub_text_keeps_line_structure():
+    text = "a\npassword=SECRET\r\nb"
+    assert scrub_text(text) == "a\npassword=[REDACTED]\r\nb"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "a" * 200_000,
+        "token=" * 40_000,
+        "a:" * 100_000,
+        "bearer " * 30_000,
+        "h://" * 50_000,
+        "a=" * 100_000,
+        "token='" * 30_000,
+        'k="' * 60_000,
+        "x" * 31 + "://" * 50_000,
+    ],
+)
+def test_scrub_text_is_linear_on_a_long_line(line):
+    """ReDoS: a 200 kB line must not backtrack. The bound is generous on purpose."""
+    t0 = time.perf_counter()
+    scrub_text(line)
+    assert time.perf_counter() - t0 < 2.0
+
+
+_ANSI = "\x1b[31m"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # nothing glued in front of a secret, and no enclosing pair, may hide it
+        f"{_ANSI}rclone::webdav,url='https://h/',user=u,pass=SECRET:p",
+        f"{_ANSI}https://discord.com/api/webhooks/1/SECRET",
+        f"{_ANSI}Bearer SECRET",
+        f"{_ANSI}Authorization: Basic SECRET",
+        f"{_ANSI}password=SECRET",
+        "x" * 40 + "https://discord.com/api/webhooks/1/SECRET",
+        "error:rest:https://u:SECRET@h/r",
+        "xAuthorization: SECRET",
+        "x" * 300 + "_password=SECRET",
+        "wget --header='X-Token: SECRET' https://h/",
+        'opts="--token=SECRET --v"',
+        "a=b,api-key=SECRET",
+        'password="' + "SECRET " * 300 + '"',
+        "password='SECRET unterminated",
+    ],
+)
+def test_scrub_text_catches_glued_and_nested_secrets(text):
+    assert "SECRET" not in scrub_text(text)

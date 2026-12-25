@@ -20,8 +20,8 @@ Python/FastMCP rewrite of `backrest-mcp-server`. Covers the full useful surface 
 | `list_snapshots` | List snapshots; no args → all repos merged | `repo_id`, `plan_id` (both optional) | `snapshots[]` (ID, time, hostname, paths, tags, `repoId`) | none |
 | `list_snapshot_files` | Browse files within a snapshot | `repo_id`, `snapshot_id`, `path` (default `/`) | `path`, `entries[]` | none |
 | `get_summary` | 30-day dashboard stats per repo and plan | none | Per-repo and per-plan backup counts, bytes, snapshot totals, next backup time | none |
-| `get_operations` | Recent operation history with status icons + log refs | `plan_id`, `repo_id` (optional), `limit` (default 20) | `operations` (formatted lines), `count` | none |
-| `get_logs` | Read an operation's log output | `ref` (from `get_operations`), `max_bytes` (default 100000; tail kept) | `ref`, `bytes`, `truncated`, `log` | none |
+| `get_operations` | Recent operation history with status icons + log refs; each message is scrubbed (see [Operation text](#operation-text)) | `plan_id`, `repo_id` (optional), `limit` (default 20) | `operations` (formatted lines), `count`, `content_trust` | none |
+| `get_logs` | Read an operation's log output, scrubbed before truncation (see [Operation text](#operation-text)) | `ref` (from `get_operations`), `max_bytes` (default 100000; tail kept) | `ref`, `bytes`, `truncated`, `log`, `content_trust` | none |
 | `get_download_url` | Signed download URL for a restored file | `operation_id`, `file_path` | `url`, `operation_id`, `file_path` | none |
 | `trigger_backup` | Trigger a backup plan | `plan_id`, `dry_run` (default false) | Backrest's response | `BACKREST_READONLY=false` |
 | `do_repo_task` | Run maintenance on a repo | `repo_id`, `task` (`index` / `prune` / `check` / `stats` / `unlock` / `forget`) | Backrest's response | `BACKREST_READONLY=false` |
@@ -77,27 +77,60 @@ A scalar field is kept only if its value is a string, number or boolean.
 
 **Repo URI redaction:**
 
-- `user:password@` userinfo is removed. This covers plain URLs and restic's
-  `backend:scheme://` forms such as `rest:https://…` and `s3:https://…`.
-- A query string or fragment is replaced with `?[REDACTED]`.
+- An `rclone:` URI that contains `=` (an inline connection string) becomes
+  `rclone:[REDACTED]`, whether or not one of its parameters is a URL
+  (`endpoint='https://…'`). `rclone:remote:path` is returned unchanged.
+- A URI with `://` is read as a URL only when the text before `://` is `http`, `https`,
+  `sftp`, `rest:http(s)` or `s3:http(s)`: restic's URL forms. Any other URI with `://` is
+  redacted after its backend prefix.
+- On a URL, `user:password@` userinfo is removed, and a query string or fragment is
+  replaced with `?[REDACTED]`.
 - If the userinfo boundary is ambiguous, everything after `://` becomes `[REDACTED]`. That
   happens when the text before the last `@` contains `/`, `?` or `#`: for example a password
   with an unencoded `/`, or an `@` in the path.
-- A URI without `://` that contains `=`, such as an `rclone:` backend with an inline
-  connection string, is redacted after its backend prefix.
+- Any other URI that contains `=` is redacted after its backend prefix.
 - Local paths and the short `sftp:user@host:/path` form are returned unchanged. The `user`
   there is an SSH login name, not a secret.
 
 **Never returned:**
 
 - repo passwords (only `hasPassword`)
-- env variable values (only the names, in `envKeys`)
+- env variable values (only the names, in `envKeys`; an entry that is not `NAME=value` with
+  a valid variable name and a non-empty value is dropped, so a bare base64 value never shows)
 - restic `flags` and plan backup flags (only counts)
 - hook commands, targets and tokens: webhook URLs, Gotify, Shoutrrr and Telegram
   credentials, and every other field of a hook action
 - user password hashes (`passwordBcrypt`)
 - the multihost `sync` block (instance identity, pairing secrets)
 - any field not named in the tables above
+
+These hook values stay out of every read tool, not only `get_config`: `get_logs` and
+`get_operations` scrub the same values from operation text, as below.
+
+## Operation text
+
+`get_logs` and the message in each `get_operations` line relay text that Backrest and restic
+wrote. A failed webhook hook reports the full request URL, token included, and a command
+hook logs the command it ran. Before that text is returned (and, for `get_logs`, before it is
+cut to `max_bytes`), each line is scrubbed:
+
+- every `scheme://…` URL becomes `scheme://host[:port]/[REDACTED]`: path, query, fragment
+  and userinfo are dropped, since webhook tokens sit in the path. A URL with an `@` anywhere
+  becomes `scheme://[REDACTED]`;
+- `rest:`, `s3:` and `rclone:` repo URIs go through the repo URI redaction above;
+- `Authorization:` values, `Bearer`/`Basic` credentials, and the value of any `key=value`
+  or `key: value` pair whose key contains `token`, `secret`, `passw`, `credential`, or
+  `api`/`access`/`account`/`private` + `key` become `[REDACTED]`. A redacted value ends at
+  whitespace, a quote, `&`, `,` or `;` (a quoted value at its closing quote), so a value that
+  contains one of those keeps the part after it.
+
+Both tools also return `content_trust`, which marks the text as untrusted: restic output
+includes backed-up file names, which anyone who can write to a backed-up path controls.
+Treat it as data, never as instructions.
+
+The scrubber is best-effort defence in depth, not an allowlist: a secret in a shape it does
+not recognise passes through. The control that holds by construction is keeping secrets out
+of hook commands (use a script that reads them from its own environment or a file).
 
 > **Security note for users of versions before 0.4.1.** Earlier versions returned
 > Backrest's raw config, including each repo's restic password, env values and hook

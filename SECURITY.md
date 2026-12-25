@@ -27,6 +27,21 @@ Include as much detail as possible: the affected component, steps to reproduce, 
   (operator-controlled trust boundaries, not input attack surfaces)
 - Theoretical weaknesses without a realistic attack path against the MCP tool surface
 
+## What the read tools redact
+
+`get_config`, `list_plans`, `find_plan_for_path` and `get_backup_freshness` return an
+allowlist projection of the Backrest config: repo passwords, env values, restic flags and
+hook commands and targets are never returned (see the README, *get_config output*).
+
+`get_logs` and `get_operations` relay operation text that Backrest and restic wrote, so they
+cannot be allowlisted. They scrub URLs and credential-shaped values from it before returning
+it (README, *Operation text*), and mark it untrusted with a `content_trust` field. That
+scrubbing is best-effort: a secret in a shape it does not recognise passes through, and a
+`key=value` secret that contains whitespace, a quote, `&`, `,` or `;` keeps the part after that
+character. Do not
+put secrets in hook commands; a report that the scrubber misses a common credential shape is
+in scope.
+
 ## Response Expectations
 
 | Stage | Timeline |
